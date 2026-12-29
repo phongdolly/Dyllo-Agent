@@ -16,7 +16,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.10.0";
+const VERSION: &str = "1.11.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -213,6 +213,12 @@ fn save_config(cfg: &Config) -> Result<(), String> {
 // Trang thai chia se
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
+struct FileChange {
+    path: String,
+    before: Option<String>,
+}
+
 struct Inner {
     root: Mutex<PathBuf>,
     stop: AtomicBool,
@@ -220,6 +226,7 @@ struct Inner {
     confirm_tx: Mutex<Option<mpsc::Sender<bool>>>,
     child_pid: Mutex<Option<u32>>,
     chats: Mutex<Vec<Value>>,
+    changes: Mutex<Vec<FileChange>>,
 }
 
 #[derive(Clone)]
@@ -577,6 +584,22 @@ fn tools(_root: &Path) -> Value {
                     },
                     "required": ["path", "old_text", "new_text"]
                 }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "run_checks",
+                "description": "Auto-detect the project in the working directory and run its checks (build, type-check, lint or tests). Call this after code edits, before you finish. Returns the commands run, exit codes and output.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "review_changes",
+                "description": "Show every file you changed in this run with a before/after diff so you can review your own edits. Call this after editing code and before you finish.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
             }
         },
         {
@@ -1061,7 +1084,7 @@ fn sanitize_history(hist: Vec<Value>) -> Vec<Value> {
 fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
     format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
     )
@@ -1708,6 +1731,350 @@ fn run_command(app: Option<&AppHandle>, state: &AppState, root: &Path, command: 
     format!("[exit code {}]\n{out}", code.unwrap_or(-1))
 }
 
+// ---------------------------------------------------------------------------
+// Kiem tra va xem lai thay doi
+// ---------------------------------------------------------------------------
+
+fn shell_in_dir(rel: &str, cmd: &str) -> String {
+    #[cfg(windows)]
+    {
+        format!("cd /d \"{}\" && {}", rel.replace('/', "\\"), cmd)
+    }
+    #[cfg(not(windows))]
+    {
+        format!("cd \"{}\" && {}", rel, cmd)
+    }
+}
+
+fn node_checks(root: &Path) -> Option<Vec<String>> {
+    let raw = fs::read_to_string(root.join("package.json")).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    let scripts = v.get("scripts")?.as_object()?;
+    let val = |k: &str| scripts.get(k).and_then(|x| x.as_str()).map(|s| s.trim().to_string()).unwrap_or_default();
+    let pm = if root.join("pnpm-lock.yaml").is_file() {
+        "pnpm"
+    } else if root.join("bun.lockb").is_file() || root.join("bun.lock").is_file() {
+        "bun"
+    } else if root.join("yarn.lock").is_file() {
+        "yarn"
+    } else {
+        "npm"
+    };
+    let mut keys: Vec<&str> = Vec::new();
+    for k in ["typecheck", "type-check", "check", "lint"] {
+        if !val(k).is_empty() {
+            keys.push(k);
+            break;
+        }
+    }
+    let test_script = val("test");
+    if !test_script.is_empty() && !test_script.to_lowercase().contains("no test specified") {
+        keys.push("test");
+    } else if !val("build").is_empty() {
+        keys.push("build");
+    } else if !val("lint").is_empty() && !keys.contains(&"lint") {
+        keys.push("lint");
+    }
+    if keys.is_empty() {
+        return None;
+    }
+    let mut cmds = Vec::new();
+    for k in keys {
+        cmds.push(match pm {
+            "yarn" => format!("yarn run {k}"),
+            _ => format!("{pm} run {k}"),
+        });
+    }
+    Some(cmds)
+}
+
+fn python_checks(root: &Path, changed: &[FileChange]) -> Vec<String> {
+    let mut cmds: Vec<String> = Vec::new();
+    let pyproject = fs::read_to_string(root.join("pyproject.toml")).unwrap_or_default();
+    let setupcfg = fs::read_to_string(root.join("setup.cfg")).unwrap_or_default();
+    let has_pytest = root.join("pytest.ini").is_file() || pyproject.contains("[tool.pytest") || setupcfg.contains("[tool:pytest");
+    if has_pytest {
+        cmds.push("python -m pytest -q".to_string());
+    }
+    let py_files: Vec<String> = changed
+        .iter()
+        .filter(|c| c.path.ends_with(".py") && root.join(&c.path).is_file())
+        .map(|c| c.path.clone())
+        .take(12)
+        .collect();
+    if !py_files.is_empty() {
+        let list: Vec<String> = py_files.iter().map(|p| format!("\"{p}\"")).collect();
+        cmds.insert(0, format!("python -m py_compile {}", list.join(" ")));
+    }
+    cmds
+}
+
+fn has_rust_tests(root: &Path) -> bool {
+    if root.join("tests").is_dir() {
+        return true;
+    }
+    let mut stack = vec![root.join("src")];
+    while let Some(d) = stack.pop() {
+        if let Ok(rd) = fs::read_dir(&d) {
+            for e in rd.filter_map(|e| e.ok()) {
+                let p = e.path();
+                if p.is_dir() {
+                    stack.push(p);
+                } else if p.extension().and_then(|x| x.to_str()) == Some("rs") {
+                    if let Ok(t) = fs::read_to_string(&p) {
+                        if t.contains("#[test]") || t.contains("#[cfg(test)]") {
+                            return true;
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+// Nhan dang du an va chon lenh kiem tra phu hop.
+fn detect_checks(root: &Path, changed: &[FileChange]) -> Vec<String> {
+    let mut cmds: Vec<String> = Vec::new();
+    if root.join("Cargo.toml").is_file() {
+        if has_rust_tests(root) {
+            cmds.push("cargo test".to_string());
+        } else {
+            cmds.push("cargo check --all-targets".to_string());
+        }
+    }
+    if let Some(c) = node_checks(root) {
+        cmds.extend(c);
+    }
+    if root.join("go.mod").is_file() {
+        cmds.push("go build ./...".to_string());
+    }
+    cmds.extend(python_checks(root, changed));
+    if root.join("tsconfig.json").is_file() && !root.join("package.json").is_file() {
+        cmds.push("npx --no-install tsc --noEmit".to_string());
+    }
+    let has_dotnet = fs::read_dir(root)
+        .map(|rd| {
+            rd.filter_map(|e| e.ok())
+                .any(|e| {
+                    let n = e.file_name().to_string_lossy().to_string();
+                    n.ends_with(".csproj") || n.ends_with(".sln")
+                })
+        })
+        .unwrap_or(false);
+    if has_dotnet {
+        cmds.push("dotnet build --nologo -v minimal".to_string());
+    }
+    // Thu muc goc khong co gi: tim trong cac thu muc con mot cap.
+    if cmds.is_empty() {
+        let mut subs: Vec<String> = fs::read_dir(root)
+            .map(|rd| {
+                rd.filter_map(|e| e.ok())
+                    .filter(|e| e.path().is_dir())
+                    .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+                    .filter(|n| {
+                        !n.starts_with('.')
+                            && !["node_modules", "target", "dist", "build", "venv", "__pycache__", "vendor", "out"].contains(&n.as_str())
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        subs.sort();
+        for sub in subs {
+            let d = root.join(&sub);
+            let mut inner: Vec<String> = Vec::new();
+            if d.join("Cargo.toml").is_file() {
+                inner.push(format!("cargo check --all-targets --manifest-path \"{sub}/Cargo.toml\""));
+            }
+            if let Some(c) = node_checks(&d) {
+                inner.extend(c.into_iter().map(|x| shell_in_dir(&sub, &x)));
+            }
+            if d.join("go.mod").is_file() {
+                inner.push(shell_in_dir(&sub, "go build ./..."));
+            }
+            if inner.is_empty() {
+                let ch: Vec<FileChange> = changed.iter().filter(|c| c.path.starts_with(&format!("{sub}/"))).cloned().collect();
+                inner.extend(python_checks(&d, &ch).into_iter().map(|x| shell_in_dir(&sub, &x)));
+            }
+            if !inner.is_empty() {
+                cmds.extend(inner.into_iter().take(2));
+                break;
+            }
+        }
+    }
+    cmds.truncate(3);
+    cmds
+}
+
+fn tool_run_checks(app: Option<&AppHandle>, state: &AppState, root: &Path, auto_approve: bool) -> String {
+    let changed = state.inner.changes.lock().unwrap().clone();
+    let cmds = detect_checks(root, &changed);
+    if cmds.is_empty() {
+        return "KHÔNG TÌM THẤY LỆNH KIỂM TRA PHÙ HỢP: thư mục này không có Cargo.toml, package.json, go.mod, pytest/pyproject.toml, tsconfig.json hay tệp .csproj/.sln. Hãy tự chạy lệnh kiểm tra phù hợp (chạy thử chương trình, test, ...) hoặc nói rõ là chưa kiểm tra được.".to_string();
+    }
+    let mut blocks: Vec<String> = Vec::new();
+    let mut failed = 0usize;
+    let mut refused = false;
+    for c in &cmds {
+        let out = run_command(app, state, root, c, 180, auto_approve);
+        if out.contains("Người dùng đã từ chối") {
+            refused = true;
+            blocks.push(format!("$ {c}\n{out}"));
+            break;
+        }
+        if !out.starts_with("[exit code 0]") {
+            failed += 1;
+        }
+        blocks.push(format!("$ {c}\n{out}"));
+    }
+    let head = if refused {
+        "KẾT QUẢ KIỂM TRA: KHÔNG CHẠY ĐƯỢC (người dùng đã từ chối lệnh kiểm tra)".to_string()
+    } else if failed == 0 {
+        format!("KẾT QUẢ KIỂM TRA: ĐẠT ({}/{} lệnh thoát 0)", cmds.len(), cmds.len())
+    } else {
+        format!("KẾT QUẢ KIỂM TRA: LỖI ({failed}/{} lệnh lỗi)", cmds.len())
+    };
+    let mut out = format!("{head}\n{}", blocks.join("\n\n"));
+    let chars: Vec<char> = out.chars().collect();
+    if chars.len() > 9000 {
+        let head_txt: String = chars[..1200].iter().collect();
+        let tail_txt: String = chars[chars.len() - 7500..].iter().collect();
+        out = format!("{head_txt}\n... (đã cắt bớt) ...\n{tail_txt}");
+    }
+    out
+}
+
+// Diff don gian (LCS) de agent tu xem lai thay doi.
+fn make_diff(before: Option<&str>, after: &str, max_lines: usize) -> Vec<String> {
+    let old_text = before.unwrap_or("");
+    let a: Vec<&str> = old_text.lines().collect();
+    let b: Vec<&str> = after.lines().collect();
+    if before.is_none() {
+        let mut out = vec!["(tệp mới)".to_string()];
+        for l in b.iter().take(max_lines) {
+            out.push(format!("+{l}"));
+        }
+        if b.len() > max_lines {
+            out.push(format!("... (còn {} dòng)", b.len() - max_lines));
+        }
+        return out;
+    }
+    if a.len() > 500 || b.len() > 500 {
+        return vec![format!("(tệp dài: {} dòng → {} dòng; dùng read_file để xem chi tiết)", a.len(), b.len())];
+    }
+    let n = a.len();
+    let m = b.len();
+    let mut dp = vec![vec![0u32; m + 1]; n + 1];
+    for i in 1..=n {
+        for j in 1..=m {
+            dp[i][j] = if a[i - 1] == b[j - 1] { dp[i - 1][j - 1] + 1 } else { dp[i - 1][j].max(dp[i][j - 1]) };
+        }
+    }
+    let mut ops: Vec<(char, &str)> = Vec::new();
+    let (mut i, mut j) = (n, m);
+    while i > 0 || j > 0 {
+        if i > 0 && j > 0 && a[i - 1] == b[j - 1] {
+            ops.push((' ', a[i - 1]));
+            i -= 1;
+            j -= 1;
+        } else if j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) {
+            ops.push(('+', b[j - 1]));
+            j -= 1;
+        } else {
+            ops.push(('-', a[i - 1]));
+            i -= 1;
+        }
+    }
+    ops.reverse();
+    if !ops.iter().any(|x| x.0 != ' ') {
+        return vec!["(không có thay đổi nội dung)".to_string()];
+    }
+    let mut keep = vec![false; ops.len()];
+    for (k, op) in ops.iter().enumerate() {
+        if op.0 != ' ' {
+            let lo = k.saturating_sub(2);
+            let hi = (k + 2).min(ops.len() - 1);
+            for item in keep.iter_mut().take(hi + 1).skip(lo) {
+                *item = true;
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    let mut skipped = false;
+    for (k, op) in ops.iter().enumerate() {
+        if !keep[k] {
+            skipped = true;
+            continue;
+        }
+        if skipped {
+            out.push("…".to_string());
+            skipped = false;
+        }
+        out.push(format!("{}{}", op.0, op.1));
+        if out.len() >= max_lines {
+            out.push("... (đã rút gọn)".to_string());
+            break;
+        }
+    }
+    out
+}
+
+fn tool_review_changes(root: &Path, changes: &[FileChange]) -> String {
+    if changes.is_empty() {
+        return "Chưa có thay đổi nào trong lượt này.".to_string();
+    }
+    let mut total_added = 0i64;
+    let mut total_removed = 0i64;
+    let mut lines_left = 260usize;
+    let mut body: Vec<String> = Vec::new();
+    for c in changes {
+        let after = fs::read_to_string(root.join(&c.path)).unwrap_or_default();
+        let before_text = c.before.as_deref();
+        let (added, removed) = diff_stats(before_text.unwrap_or(""), &after);
+        total_added += added;
+        total_removed += removed;
+        let kind = if before_text.is_none() { "tệp mới" } else { "sửa" };
+        body.push(format!("### {} ({kind}) +{added} -{removed}", c.path));
+        if lines_left == 0 {
+            body.push("... (đã rút gọn, còn tệp khác)".to_string());
+            continue;
+        }
+        let dl = make_diff(before_text, &after, lines_left.min(120));
+        lines_left = lines_left.saturating_sub(dl.len());
+        body.extend(dl);
+    }
+    let out = format!(
+        "Các tệp đã thay đổi trong lượt này ({} tệp, tổng +{total_added} -{total_removed}):\n{}",
+        changes.len(),
+        body.join("\n")
+    );
+    let chars: Vec<char> = out.chars().collect();
+    if chars.len() > 9000 {
+        format!("{}... (đã cắt bớt)", chars[..9000].iter().collect::<String>())
+    } else {
+        out
+    }
+}
+
+// Doan xem mot lenh shell co phai lenh kiem tra (build/test/lint/check) khong.
+fn is_check_command(cmd: &str) -> bool {
+    let c = cmd.to_lowercase();
+    let direct = [
+        "cargo ", "npm run", "npm test", "npm exec", "pnpm ", "yarn ", "bun run", "npx ", "pytest", "unittest",
+        "py_compile", "compileall", "go build", "go test", "go vet", "dotnet build", "dotnet test", "tsc",
+        "eslint", "ruff ", "mypy", "flake8", "pyright", "vue-tsc", "svelte-check", "gradle", "mvn ",
+        "cmake --build", "make ", "node --check", "rustc ", "gcc ", "clang ", "javac ",
+    ];
+    if direct.iter().any(|k| c.contains(k)) {
+        return true;
+    }
+    let words = ["test", "check", "build", "lint", "compile", "typecheck"];
+    words.iter().any(|w| {
+        c.split(|ch: char| !ch.is_alphanumeric() && ch != '_' && ch != '-')
+            .any(|t| t == *w)
+    })
+}
+
 fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
@@ -1720,6 +2087,8 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         ),
         "write_file" => tool_write_file(root, &s("path"), args.get("content").and_then(|v| v.as_str())),
         "replace_in_file" => tool_replace_in_file(root, &s("path"), &s("old_text"), &s("new_text")),
+        "run_checks" => tool_run_checks(app, state, root, auto_approve),
+        "review_changes" => tool_review_changes(root, &state.inner.changes.lock().unwrap().clone()),
         "run_command" => {
             let t = args.get("timeout_seconds").and_then(|v| v.as_i64()).unwrap_or(60);
             run_command(app, state, root, &s("command"), t.max(1) as u64, auto_approve)
@@ -1759,7 +2128,7 @@ fn run_subagent(state: &AppState, cfg: &Config, root: &Path, task: &str, auto_ap
         });
     }
     let mut messages = vec![
-        json!({"role": "system", "content": format!("You are a Dyllo Agent subagent. You do ONE focused task and return a short report to the main agent. Working directory: {}\nUse tools when needed. Do not ask the user questions. Reply in the same language as the task.\n\nSkills:\n{}", root.display(), skills_prompt(root))}),
+        json!({"role": "system", "content": format!("You are a Dyllo Agent subagent. You do ONE focused task and return a short report to the main agent. Working directory: {}\nUse tools when needed. Do not ask the user questions. Reply in the same language as the task.\nIf you edit code: after editing, call review_changes to check your diff, then call run_checks (or the project's build/test command) and fix any error, then check again. Report what you checked.\n\nSkills:\n{}", root.display(), skills_prompt(root))}),
         json!({"role": "user", "content": task}),
     ];
     let mut report = String::new();
@@ -1800,7 +2169,7 @@ fn run_subagent(state: &AppState, cfg: &Config, root: &Path, task: &str, auto_ap
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("sub_{i}"));
-            let result = if (name == "run_command" || name == "start_background_command") && !auto_approve {
+            let result = if (name == "run_command" || name == "start_background_command" || name == "run_checks") && !auto_approve {
                 "LỖI: agent con không được chạy lệnh shell khi chưa bật Tự chạy lệnh.".to_string()
             } else {
                 execute_tool(None, state, root, &name, &targs, auto_approve)
@@ -1863,14 +2232,28 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
         None
     };
     let result = execute_tool(app, state, root, name, targs, auto_approve);
-    let ok = !result.starts_with("LỖI:") && !result.contains("Người dùng đã từ chối");
+    let mut ok = !result.starts_with("LỖI:") && !result.contains("Người dùng đã từ chối");
+    if name == "run_command" && result.starts_with("[exit code ") && !result.starts_with("[exit code 0]") {
+        ok = false;
+    }
+    if name == "run_checks" && result.starts_with("KẾT QUẢ KIỂM TRA: LỖI") {
+        ok = false;
+    }
     if ok && (name == "write_file" || name == "replace_in_file") {
         let path = targs.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
         if !path.is_empty() {
-            let after = resolve_in_root(root, &path)
-                .ok()
-                .and_then(|f| fs::read_to_string(f).ok())
-                .unwrap_or_default();
+            let full = resolve_in_root(root, &path).ok();
+            let after = full.as_ref().and_then(|f| fs::read_to_string(f).ok()).unwrap_or_default();
+            if let Some(f) = full.as_ref() {
+                let rel = f
+                    .strip_prefix(root)
+                    .map(|r| r.to_string_lossy().replace('\\', "/"))
+                    .unwrap_or_else(|_| path.clone());
+                let mut changes = state.inner.changes.lock().unwrap();
+                if !changes.iter().any(|c| c.path == rel) {
+                    changes.push(FileChange { path: rel, before: path_before.clone() });
+                }
+            }
             let before = path_before.unwrap_or_default();
             let (added, removed) = diff_stats(&before, &after);
             emit(
@@ -1886,6 +2269,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
     state.inner.stop.store(false, Ordering::SeqCst);
     state.inner.running.store(true, Ordering::SeqCst);
 
+    state.inner.changes.lock().unwrap().clear();
     let mut messages: Vec<Value> = vec![json!({"role": "system", "content": system_prompt(&root)})];
     for m in history {
         if m.get("role").and_then(|v| v.as_str()).map(|r| r != "system").unwrap_or(false) {
@@ -1921,6 +2305,12 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
     };
 
     let mut flattened = false;
+    let mut edited_any = false;
+    let mut reviewed = false;
+    let mut check_attempted = false;
+    let mut check_failed = false;
+    let mut verify_nudges: u32 = 0;
+    const MAX_VERIFY_NUDGES: u32 = 3;
     'outer: for step in 0..MAX_STEPS {
         if state.inner.stop.load(Ordering::SeqCst) {
             emit(app.as_ref(), json!({"type": "stopped"}));
@@ -1982,14 +2372,43 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             _ => String::new(),
         };
         let tool_calls = msg.get("tool_calls").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        if tool_calls.is_empty() {
+            let missing_review = edited_any && !reviewed;
+            let missing_check = edited_any && !check_attempted;
+            let failed_check = edited_any && check_failed;
+            let need_nudge = edited_any && (missing_review || missing_check || failed_check) && verify_nudges < MAX_VERIFY_NUDGES;
+            if !content.trim().is_empty() {
+                emit(
+                    app.as_ref(),
+                    json!({"type": "assistant", "text": content.trim(), "final": !need_nudge}),
+                );
+            }
+            if need_nudge {
+                verify_nudges += 1;
+                let files: Vec<String> = state.inner.changes.lock().unwrap().iter().map(|c| c.path.clone()).collect();
+                let mut nmsg = format!(
+                    "[Tự kiểm tra của Dyllo] Bạn vừa sửa: {}.",
+                    if files.is_empty() { "(chưa rõ tệp)".to_string() } else { files.join(", ") }
+                );
+                if missing_review {
+                    nmsg.push_str(" Hãy gọi review_changes để xem lại toàn bộ thay đổi.");
+                }
+                if failed_check {
+                    nmsg.push_str(" Lần kiểm tra gần nhất báo LỖI. Hãy đọc lỗi, sửa nguyên nhân, xem lại thay đổi rồi chạy lại kiểm tra.");
+                } else if missing_check {
+                    nmsg.push_str(" Hãy gọi run_checks (hoặc chạy lệnh build/test phù hợp) để kiểm tra.");
+                }
+                nmsg.push_str(" Chạy lại kiểm tra đến khi đạt. Không bỏ qua lỗi và không xóa hay làm yếu kiểm tra để cho qua. Nếu dự án không có cách kiểm tra, hãy nói rõ trong câu trả lời.");
+                messages.push(json!({"role": "user", "content": nmsg}));
+                continue 'outer;
+            }
+            break 'outer;
+        }
         if !content.trim().is_empty() {
             emit(
                 app.as_ref(),
-                json!({"type": "assistant", "text": content.trim(), "final": tool_calls.is_empty()}),
+                json!({"type": "assistant", "text": content.trim(), "final": false}),
             );
-        }
-        if tool_calls.is_empty() {
-            break 'outer;
         }
         messages.push(json!({
             "role": "assistant",
@@ -2110,13 +2529,65 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 }));
             }
         }
+        let mut batch_edited = false;
+        let mut batch_reviewed = false;
+        let mut check_passed = false;
+        let mut check_bad = false;
+        let mut check_tried = false;
         for (p, r) in prepared.iter().zip(results.into_iter()) {
-            let (result, _ok, _dur) = r.unwrap_or_else(|| ("LỖI: không có kết quả.".to_string(), false, 0.0));
+            let (result, ok, _dur) = r.unwrap_or_else(|| ("LỖI: không có kết quả.".to_string(), false, 0.0));
+            match p.name.as_str() {
+                "write_file" | "replace_in_file" if ok => batch_edited = true,
+                "review_changes" if ok => batch_reviewed = true,
+                "run_checks" => {
+                    if result.starts_with("KẾT QUẢ KIỂM TRA: ĐẠT") {
+                        check_tried = true;
+                        check_passed = true;
+                    } else if result.starts_with("KẾT QUẢ KIỂM TRA: LỖI") {
+                        check_tried = true;
+                        check_bad = true;
+                    } else if result.starts_with("KHÔNG TÌM THẤY") || result.starts_with("KẾT QUẢ KIỂM TRA: KHÔNG CHẠY ĐƯỢC") {
+                        check_tried = true;
+                    }
+                }
+                "run_command" => {
+                    let cmd = p.targs.get("command").and_then(|v| v.as_str()).unwrap_or("");
+                    if is_check_command(cmd) {
+                        if result.starts_with("[exit code 0]") {
+                            check_tried = true;
+                            check_passed = true;
+                        } else if result.starts_with("[exit code ") || result.starts_with("LỖI: lệnh chạy quá") {
+                            check_tried = true;
+                            check_bad = true;
+                        } else if result.contains("Người dùng đã từ chối") || result.contains("người dùng đã dừng lệnh") {
+                            check_tried = true;
+                        }
+                    }
+                }
+                _ => {}
+            }
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": p.tc_id,
                 "content": result
             }));
+        }
+        if batch_edited {
+            edited_any = true;
+            reviewed = false;
+            check_attempted = false;
+            check_failed = false;
+        }
+        if batch_reviewed && !batch_edited {
+            reviewed = true;
+        }
+        if !batch_edited && check_tried {
+            check_attempted = true;
+            if check_bad {
+                check_failed = true;
+            } else if check_passed {
+                check_failed = false;
+            }
         }
         if state.inner.stop.load(Ordering::SeqCst) {
             emit(app.as_ref(), json!({"type": "stopped"}));
@@ -2664,6 +3135,7 @@ pub fn run() {
             confirm_tx: Mutex::new(None),
             child_pid: Mutex::new(None),
             chats: Mutex::new(load_chats_disk()),
+            changes: Mutex::new(Vec::new()),
         }),
     };
     let setup_state = state.clone();

@@ -41,6 +41,8 @@ const TOOL_META = {
   read_file: { label: 'Đọc tệp', cls: 'i-purple', icon: SVG.fileText },
   write_file: { label: 'Ghi tệp', cls: 'i-green', icon: SVG.edit },
   replace_in_file: { label: 'Sửa tệp', cls: 'i-amber', icon: SVG.replace },
+  run_checks: { label: 'Chạy kiểm tra', cls: 'i-green', icon: SVG.check },
+  review_changes: { label: 'Xem lại thay đổi', cls: 'i-blue', icon: SVG.fileText },
   run_command: { label: 'Chạy lệnh', cls: 'i-pink', icon: SVG.run },
   web_search: { label: 'Tìm kiếm web', cls: 'i-cyan', icon: SVG.globe },
   fetch_url: { label: 'Đọc trang web', cls: 'i-cyan', icon: SVG.globe },
