@@ -1,0 +1,664 @@
+// Dyllo Agent - may chu web noi bo (chay trong app) + cau noi ra internet mien phi (cloudflared).
+
+use crate::{
+    bus_subscribe, clean_reasoning, config_dir, emit, fetch_models_impl, kill_tree, load_config,
+    persist_chats, run_agent, save_config, set_run_chat, AppState, VERSION,
+};
+use serde_json::{json, Value};
+use std::collections::HashMap;
+use std::fs;
+use std::io::{Read, Write};
+use std::net::{TcpListener, TcpStream};
+use std::path::PathBuf;
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::Ordering;
+use std::sync::{mpsc, Mutex, OnceLock};
+use std::thread;
+use std::time::Duration;
+use tauri::{AppHandle, Emitter};
+
+const WEBUI: &str = include_str!("../../ui/webui.html");
+
+#[derive(Clone)]
+struct Served {
+    port: u16,
+    token: String,
+}
+
+static SERVED: OnceLock<Mutex<Option<Served>>> = OnceLock::new();
+static APP: OnceLock<AppHandle> = OnceLock::new();
+
+fn served() -> &'static Mutex<Option<Served>> {
+    SERVED.get_or_init(|| Mutex::new(None))
+}
+
+struct Tunnel {
+    child: Option<Child>,
+    url: String,
+}
+
+static TUNNEL: OnceLock<Mutex<Tunnel>> = OnceLock::new();
+
+fn tunnel() -> &'static Mutex<Tunnel> {
+    TUNNEL.get_or_init(|| Mutex::new(Tunnel { child: None, url: String::new() }))
+}
+
+// ---------------------------------------------------------------------------
+// Khoi dong may chu
+// ---------------------------------------------------------------------------
+
+pub fn start(app: AppHandle, state: AppState) {
+    let _ = APP.set(app);
+    let cfg = load_config();
+    if !cfg.web_enabled {
+        return;
+    }
+    let token = cfg.web_token.clone();
+    let base_port = if cfg.web_port >= 1024 { cfg.web_port } else { 4870 };
+    let mut listener: Option<(TcpListener, u16)> = None;
+    for offset in 0..20u16 {
+        let port = base_port.saturating_add(offset);
+        if let Ok(l) = TcpListener::bind(("0.0.0.0", port)) {
+            listener = Some((l, port));
+            break;
+        }
+    }
+    let (listener, port) = match listener {
+        Some(v) => v,
+        None => return,
+    };
+    *served().lock().unwrap() = Some(Served { port, token });
+    thread::spawn(move || {
+        for stream in listener.incoming() {
+            match stream {
+                Ok(s) => {
+                    let st = state.clone();
+                    thread::spawn(move || {
+                        let _ = handle_client(s, st);
+                    });
+                }
+                Err(_) => thread::sleep(Duration::from_millis(60)),
+            }
+        }
+    });
+}
+
+fn lan_ip() -> Option<String> {
+    let sock = std::net::UdpSocket::bind("0.0.0.0:0").ok()?;
+    sock.connect("8.8.8.8:80").ok()?;
+    sock.local_addr().ok().map(|a| a.ip().to_string())
+}
+
+pub fn info(_state: &AppState) -> Value {
+    let s = served().lock().unwrap().clone();
+    let cfg = load_config();
+    let port = s.as_ref().map(|x| x.port).unwrap_or(0);
+    let token = s.as_ref().map(|x| x.token.clone()).unwrap_or_else(|| cfg.web_token.clone());
+    let running = s.is_some() && port > 0;
+    let local = if running { format!("http://localhost:{port}/?t={token}") } else { String::new() };
+    let lan = if running {
+        lan_ip().map(|ip| format!("http://{ip}:{port}/?t={token}")).unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let tun = tunnel().lock().unwrap().url.clone();
+    json!({
+        "running": running,
+        "port": port,
+        "token": token,
+        "local": local,
+        "lan": lan,
+        "tunnel": tun,
+        "web_enabled": cfg.web_enabled
+    })
+}
+
+pub fn open_local_ui(app: &AppHandle) {
+    let s = served().lock().unwrap().clone();
+    let url = match s {
+        Some(v) if v.port > 0 => format!("http://localhost:{}/?t={}", v.port, v.token),
+        _ => return,
+    };
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let _ = Command::new("cmd")
+            .args(["/C", "start", "", &url])
+            .creation_flags(0x0800_0000)
+            .spawn();
+    }
+    let _ = app;
+}
+
+pub fn shutdown() {
+    tunnel_stop();
+}
+
+// ---------------------------------------------------------------------------
+// HTTP co ban
+// ---------------------------------------------------------------------------
+
+struct Req {
+    method: String,
+    path: String,
+    query: HashMap<String, String>,
+    headers: HashMap<String, String>,
+    body: Vec<u8>,
+}
+
+fn find_bytes(hay: &[u8], needle: &[u8]) -> Option<usize> {
+    hay.windows(needle.len()).position(|w| w == needle)
+}
+
+fn percent_decode(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' && i + 2 < b.len() {
+            if let Ok(v) = u8::from_str_radix(&s[i + 1..i + 3], 16) {
+                out.push(v);
+                i += 3;
+                continue;
+            }
+        } else if b[i] == b'+' {
+            out.push(b' ');
+            i += 1;
+            continue;
+        }
+        out.push(b[i]);
+        i += 1;
+    }
+    String::from_utf8_lossy(&out).to_string()
+}
+
+fn handle_client(mut stream: TcpStream, state: AppState) -> std::io::Result<()> {
+    let _ = stream.set_read_timeout(Some(Duration::from_secs(30)));
+    let mut buf: Vec<u8> = Vec::new();
+    let mut tmp = [0u8; 8192];
+    let header_end;
+    loop {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            return Ok(());
+        }
+        buf.extend_from_slice(&tmp[..n]);
+        if let Some(i) = find_bytes(&buf, b"\r\n\r\n") {
+            header_end = i;
+            break;
+        }
+        if buf.len() > 200_000 {
+            return Ok(());
+        }
+    }
+    let head = String::from_utf8_lossy(&buf[..header_end]).to_string();
+    let mut lines = head.split("\r\n");
+    let first = lines.next().unwrap_or("");
+    let mut parts = first.split_whitespace();
+    let method = parts.next().unwrap_or("").to_string();
+    let target = parts.next().unwrap_or("/");
+    let (path, qs) = match target.split_once('?') {
+        Some((p, q)) => (p.to_string(), q.to_string()),
+        None => (target.to_string(), String::new()),
+    };
+    let mut headers: HashMap<String, String> = HashMap::new();
+    for l in lines {
+        if let Some((k, v)) = l.split_once(':') {
+            headers.insert(k.trim().to_lowercase(), v.trim().to_string());
+        }
+    }
+    let mut query: HashMap<String, String> = HashMap::new();
+    for pair in qs.split('&') {
+        if let Some((k, v)) = pair.split_once('=') {
+            query.insert(k.to_string(), percent_decode(v));
+        }
+    }
+    let want_len: usize = headers
+        .get("content-length")
+        .and_then(|v| v.parse::<usize>().ok())
+        .unwrap_or(0);
+    let mut body = buf[header_end + 4..].to_vec();
+    while body.len() < want_len {
+        let n = stream.read(&mut tmp)?;
+        if n == 0 {
+            break;
+        }
+        body.extend_from_slice(&tmp[..n]);
+        if body.len() > 12_000_000 {
+            break;
+        }
+    }
+    body.truncate(want_len);
+    let req = Req { method, path, query, headers, body };
+    route(&mut stream, req, state);
+    Ok(())
+}
+
+fn status_text(code: u16) -> &'static str {
+    match code {
+        200 => "OK",
+        400 => "Bad Request",
+        401 => "Unauthorized",
+        404 => "Not Found",
+        409 => "Conflict",
+        500 => "Internal Server Error",
+        _ => "OK",
+    }
+}
+
+fn respond(stream: &mut TcpStream, code: u16, ctype: &str, body: &[u8]) {
+    let head = format!(
+        "HTTP/1.1 {code} {}\r\nContent-Type: {ctype}\r\nContent-Length: {}\r\nCache-Control: no-store\r\nConnection: close\r\n\r\n",
+        status_text(code),
+        body.len()
+    );
+    let _ = stream.write_all(head.as_bytes());
+    let _ = stream.write_all(body);
+    let _ = stream.flush();
+}
+
+fn respond_json(stream: &mut TcpStream, code: u16, v: &Value) {
+    respond(stream, code, "application/json; charset=utf-8", v.to_string().as_bytes());
+}
+
+fn sse(stream: &mut TcpStream, _state: AppState) {
+    if write!(
+        stream,
+        "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\nCache-Control: no-cache\r\nConnection: keep-alive\r\n\r\n"
+    )
+    .is_err()
+    {
+        return;
+    }
+    let _ = stream.flush();
+    let rx = bus_subscribe();
+    loop {
+        match rx.recv_timeout(Duration::from_secs(15)) {
+            Ok(line) => {
+                if write!(stream, "data: {line}\n\n").is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                if write!(stream, ": ping\n\n").is_err() {
+                    break;
+                }
+                let _ = stream.flush();
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+}
+
+fn notify_chats_changed(changed_chat: Option<&str>) {
+    if let Some(app) = APP.get() {
+        let _ = app.emit("chats_changed", json!({"from": "web", "chat_id": changed_chat}));
+    }
+    crate::bus_broadcast(&json!({"type": "chats_changed", "from": "web"}));
+}
+
+// ---------------------------------------------------------------------------
+// Dinh tuyen API
+// ---------------------------------------------------------------------------
+
+fn route(stream: &mut TcpStream, req: Req, state: AppState) {
+    let path = req.path.as_str();
+    if req.method == "GET" && (path == "/" || path == "/index.html") {
+        respond(stream, 200, "text/html; charset=utf-8", WEBUI.as_bytes());
+        return;
+    }
+    if path == "/api/ping" {
+        respond_json(stream, 200, &json!({"ok": true, "app": "Dyllo Agent", "version": VERSION}));
+        return;
+    }
+    let token = served().lock().unwrap().as_ref().map(|s| s.token.clone()).unwrap_or_default();
+    let got = req
+        .headers
+        .get("x-dyllo-token")
+        .cloned()
+        .or_else(|| req.query.get("t").cloned())
+        .unwrap_or_default();
+    if token.is_empty() || got != token {
+        respond_json(stream, 401, &json!({"error": "Cần mã truy cập (token) đúng."}));
+        return;
+    }
+    if req.method == "GET" && path == "/api/events" {
+        sse(stream, state);
+        return;
+    }
+    let body: Value = serde_json::from_slice::<Value>(&req.body).unwrap_or_else(|_| json!({}));
+
+    if req.method == "GET" && path == "/api/state" {
+        let cfg = load_config();
+        let root = crate::current_root(&state).to_string_lossy().to_string();
+        let chats = state.inner.chats.lock().unwrap().clone();
+        let mut roots: Vec<String> = Vec::new();
+        if !root.is_empty() {
+            roots.push(root.clone());
+        }
+        for c in &chats {
+            if let Some(r) = c.get("root").and_then(|v| v.as_str()) {
+                if !r.is_empty() && !roots.iter().any(|x| x == r) {
+                    roots.push(r.to_string());
+                }
+            }
+        }
+        let mut brief: Vec<Value> = Vec::new();
+        for c in &chats {
+            brief.push(json!({
+                "id": c.get("id").cloned().unwrap_or(json!("")),
+                "title": c.get("title").cloned().unwrap_or(json!("")),
+                "root": c.get("root").cloned().unwrap_or(json!("")),
+                "updatedAt": c.get("updatedAt").cloned().unwrap_or(json!(0)),
+                "tokens": c.get("tokens").cloned().unwrap_or(json!({"in": 0, "out": 0}))
+            }));
+        }
+        respond_json(
+            stream,
+            200,
+            &json!({
+                "version": VERSION,
+                "root": root,
+                "roots": roots,
+                "model": cfg.model,
+                "reasoning": cfg.reasoning,
+                "running": state.inner.running.load(Ordering::SeqCst),
+                "chats": brief
+            }),
+        );
+        return;
+    }
+
+    if req.method == "GET" && path == "/api/chats" {
+        let chats = state.inner.chats.lock().unwrap().clone();
+        respond_json(stream, 200, &json!({"chats": chats}));
+        return;
+    }
+
+    if req.method == "GET" && path == "/api/models" {
+        let cfg = load_config();
+        match fetch_models_impl(&cfg) {
+            Ok(list) => respond_json(stream, 200, &json!({"models": list})),
+            Err(e) => respond_json(stream, 200, &json!({"models": [], "error": e})),
+        }
+        return;
+    }
+
+    if req.method == "POST" && path == "/api/chat" {
+        let chat = body.get("chat").cloned().unwrap_or(Value::Null);
+        if chat.get("id").and_then(|v| v.as_str()).map(|s| s.is_empty()).unwrap_or(true) {
+            respond_json(stream, 400, &json!({"error": "Thiếu id cuộc trò chuyện."}));
+            return;
+        }
+        let id = chat.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        {
+            let mut list = state.inner.chats.lock().unwrap();
+            if let Some(pos) = list.iter().position(|c| c.get("id").and_then(|v| v.as_str()) == Some(id.as_str())) {
+                list[pos] = chat;
+            } else {
+                list.insert(0, chat);
+            }
+        }
+        persist_chats(&state);
+        notify_chats_changed(Some(&id));
+        respond_json(stream, 200, &json!({"ok": true}));
+        return;
+    }
+
+    if req.method == "POST" && path == "/api/chat/delete" {
+        let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        {
+            let mut list = state.inner.chats.lock().unwrap();
+            list.retain(|c| c.get("id").and_then(|v| v.as_str()) != Some(id.as_str()));
+        }
+        persist_chats(&state);
+        notify_chats_changed(Some(&id));
+        respond_json(stream, 200, &json!({"ok": true}));
+        return;
+    }
+
+    if req.method == "POST" && path == "/api/root" {
+        let raw = body.get("root").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let full = match PathBuf::from(&raw).canonicalize() {
+            Ok(p) if p.is_dir() => p,
+            _ => {
+                respond_json(stream, 400, &json!({"error": "Thư mục không tồn tại trên máy."}));
+                return;
+            }
+        };
+        *state.inner.root.lock().unwrap() = full.clone();
+        let mut cfg = load_config();
+        cfg.root = full.to_string_lossy().to_string();
+        let _ = save_config(&cfg);
+        respond_json(stream, 200, &json!({"root": full.to_string_lossy()}));
+        return;
+    }
+
+    if req.method == "POST" && path == "/api/settings" {
+        let mut cfg = load_config();
+        if let Some(m) = body.get("model").and_then(|v| v.as_str()) {
+            if !m.trim().is_empty() {
+                cfg.model = m.trim().to_string();
+            }
+        }
+        if let Some(r) = body.get("reasoning").and_then(|v| v.as_str()) {
+            cfg.reasoning = clean_reasoning(r);
+        }
+        if let Err(e) = save_config(&cfg) {
+            respond_json(stream, 500, &json!({"error": e}));
+            return;
+        }
+        respond_json(stream, 200, &json!({"model": cfg.model, "reasoning": cfg.reasoning}));
+        return;
+    }
+
+    if req.method == "POST" && path == "/api/send" {
+        if state.inner.running.load(Ordering::SeqCst) {
+            respond_json(stream, 409, &json!({"error": "Dyllo Agent đang bận. Đợi xong hoặc bấm dừng trước."}));
+            return;
+        }
+        let chat_id = body.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if text.is_empty() {
+            respond_json(stream, 400, &json!({"error": "Tin nhắn trống."}));
+            return;
+        }
+        let cfg = load_config();
+        if cfg.api_key.trim().is_empty() {
+            respond_json(stream, 400, &json!({"error": "Chưa có API Key. Nhập API Key trong app trên máy."}));
+            return;
+        }
+        if cfg.model.trim().is_empty() {
+            respond_json(stream, 400, &json!({"error": "Chưa chọn model. Nhập model trong app trên máy."}));
+            return;
+        }
+        let history = body.get("history").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        let auto_approve = body.get("auto_approve").and_then(|v| v.as_bool()).unwrap_or(false);
+        // Thu muc lam viec: lay tu chat, khong co thi dung root hien tai.
+        let mut root_opt: Option<PathBuf> = None;
+        {
+            let list = state.inner.chats.lock().unwrap();
+            if let Some(c) = list.iter().find(|c| c.get("id").and_then(|v| v.as_str()) == Some(chat_id.as_str())) {
+                if let Some(r) = c.get("root").and_then(|v| v.as_str()) {
+                    if !r.trim().is_empty() {
+                        root_opt = Some(PathBuf::from(r.trim()));
+                    }
+                }
+            }
+        }
+        let root = match root_opt.and_then(|p| p.canonicalize().ok()).filter(|p| p.is_dir()) {
+            Some(p) => p,
+            None => crate::current_root(&state),
+        };
+        *state.inner.root.lock().unwrap() = root.clone();
+        set_run_chat(&chat_id);
+        let st = state.clone();
+        thread::spawn(move || {
+            run_agent(None, st, cfg, root, history, text, Vec::new(), auto_approve);
+        });
+        respond_json(stream, 200, &json!({"ok": true}));
+        return;
+    }
+
+    if req.method == "POST" && path == "/api/stop" {
+        state.inner.stop.store(true, Ordering::SeqCst);
+        let pid = *state.inner.child_pid.lock().unwrap();
+        if let Some(p) = pid {
+            kill_tree(p);
+        }
+        respond_json(stream, 200, &json!({"ok": true}));
+        return;
+    }
+
+    if req.method == "POST" && path == "/api/confirm" {
+        let ok = body.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
+        let sender = state.inner.confirm_tx.lock().unwrap().take();
+        if let Some(tx) = sender {
+            let _ = tx.send(ok);
+        }
+        respond_json(stream, 200, &json!({"ok": true}));
+        return;
+    }
+
+    respond_json(stream, 404, &json!({"error": "Không có đường dẫn này."}));
+}
+
+// ---------------------------------------------------------------------------
+// Cau noi ra internet mien phi bang Cloudflare Tunnel (cloudflared)
+// ---------------------------------------------------------------------------
+
+fn cloudflared_path() -> PathBuf {
+    config_dir().join("cloudflared.exe")
+}
+
+fn ensure_cloudflared() -> Result<PathBuf, String> {
+    let p = cloudflared_path();
+    if p.is_file() {
+        return Ok(p);
+    }
+    let _ = fs::create_dir_all(config_dir());
+    let url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout(Duration::from_secs(300))
+        .build();
+    let resp = agent
+        .get(url)
+        .set("User-Agent", &format!("Dyllo-Agent/{VERSION}"))
+        .call()
+        .map_err(|e| format!("Không tải được cloudflared: {e}"))?;
+    let mut reader = resp.into_reader();
+    let mut file = fs::File::create(&p).map_err(|e| format!("Không ghi được cloudflared.exe: {e}"))?;
+    std::io::copy(&mut reader, &mut file).map_err(|e| format!("Tải cloudflared lỗi: {e}"))?;
+    if fs::metadata(&p).map(|m| m.len()).unwrap_or(0) < 1_000_000 {
+        let _ = fs::remove_file(&p);
+        return Err("Tệp cloudflared tải về không hợp lệ.".into());
+    }
+    Ok(p)
+}
+
+fn strip_ansi(s: &str) -> String {
+    let mut out = String::new();
+    let mut chars = s.chars().peekable();
+    while let Some(c) = chars.next() {
+        if c == '\u{1b}' {
+            if chars.peek() == Some(&'[') {
+                chars.next();
+                for ch in chars.by_ref() {
+                    if ch.is_ascii_alphabetic() {
+                        break;
+                    }
+                }
+            }
+        } else {
+            out.push(c);
+        }
+    }
+    out
+}
+
+fn extract_tunnel_url(s: &str) -> Option<String> {
+    let i = s.find("https://")?;
+    let rest = &s[i..];
+    let end = rest.find(|c: char| c.is_whitespace() || c == '|' || c == '"' || c == '\'').unwrap_or(rest.len());
+    let u = &rest[..end];
+    if u.contains("trycloudflare.com") {
+        Some(u.trim_end_matches(|c: char| c == '.' || c == ',' || c == ')').to_string())
+    } else {
+        None
+    }
+}
+
+pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
+    let s = served()
+        .lock()
+        .unwrap()
+        .clone()
+        .ok_or_else(|| "Máy chủ web chưa chạy. Bật lại app (và bật máy chủ web trong config.json).".to_string())?;
+    {
+        let t = tunnel().lock().unwrap();
+        if !t.url.is_empty() {
+            return Ok(json!({"url": t.url}));
+        }
+    }
+    let exe = ensure_cloudflared()?;
+    let mut cmd = Command::new(&exe);
+    cmd.args(["tunnel", "--url", &format!("http://127.0.0.1:{}", s.port), "--no-autoupdate"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Không chạy được cloudflared: {e}"))?;
+    let stderr = child.stderr.take().ok_or_else(|| "cloudflared không có đầu ra lỗi".to_string())?;
+    let (tx, rx) = mpsc::channel::<String>();
+    thread::spawn(move || {
+        use std::io::{BufRead, BufReader};
+        for line in BufReader::new(stderr).lines().map_while(|l| l.ok()) {
+            let clean = strip_ansi(&line);
+            if let Some(u) = extract_tunnel_url(&clean) {
+                if tx.send(u).is_err() {
+                    break;
+                }
+            }
+        }
+    });
+    *tunnel().lock().unwrap() = Tunnel { child: Some(child), url: String::new() };
+    match rx.recv_timeout(Duration::from_secs(45)) {
+        Ok(url) => {
+            tunnel().lock().unwrap().url = url.clone();
+            let _ = app.emit("dyllo-event", json!({"type": "tunnel", "url": url}));
+            crate::bus_broadcast(&json!({"type": "tunnel", "url": url}));
+            Ok(json!({"url": url}))
+        }
+        Err(_) => {
+            tunnel_stop();
+            Err("cloudflared không trả về liên kết trong 45 giây. Kiểm tra mạng rồi thử lại.".into())
+        }
+    }
+}
+
+pub fn tunnel_stop() {
+    let mut t = tunnel().lock().unwrap();
+    if let Some(mut c) = t.child.take() {
+        let _ = c.kill();
+        let _ = c.wait();
+    }
+    let old = t.url.clone();
+    t.url.clear();
+    if !old.is_empty() {
+        if let Some(app) = APP.get() {
+            let _ = app.emit("dyllo-event", json!({"type": "tunnel", "url": ""}));
+        }
+        crate::bus_broadcast(&json!({"type": "tunnel", "url": ""}));
+    }
+}
+
+#[allow(dead_code)]
+fn _keep_emit_used(app: &AppHandle) {
+    emit(Some(app), json!({"type": "noop"}));
+}

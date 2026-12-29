@@ -12,11 +12,15 @@ Dyllo Agent có thể:
 - Chạy lệnh shell (mặc định hỏi bạn trước)
 - Hiển thị thay đổi tệp, xem trước nội dung tệp, lưu lịch sử trò chuyện
 - Dán ảnh từ bộ nhớ tạm vào tin nhắn, gửi kèm tệp hoặc thư mục
+- Tìm kiếm web, đọc trang web, mở trình duyệt và chụp ảnh xem thử trang web
+- Kỹ năng (skill), công cụ MCP, agent con
+- Bộ định tuyến tự chọn model theo việc
+- Máy chủ web nội bộ: xem và nhắn việc từ điện thoại hoặc trình duyệt, kể cả khi đóng cửa sổ app
 
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.8.1_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.9.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -70,7 +74,21 @@ App cần WebView2. Windows 11 đã có sẵn. Windows 10 thường cũng có; n
 
 **Lịch sử trò chuyện**
 
-App tự lưu lịch sử trong dữ liệu của app trên máy (WebView2). Lịch sử vẫn còn khi mở lại app. Xoá một cuộc trò chuyện bằng chuột phải trong thanh bên.
+App lưu lịch sử trong `%APPDATA%\Dyllo Agent\chats.json`. Lịch sử dùng chung giữa app và giao diện web. Xoá một cuộc trò chuyện bằng chuột phải trong thanh bên.
+
+**Web, điện thoại và chạy nền**
+
+- App tự chạy máy chủ web nội bộ ở cổng `4870` (cấu hình `web_port`). Mở **Cài đặt → MÁY CHỦ WEB & ĐIỆN THOẠI** để xem liên kết trên máy, liên kết cùng Wi-Fi cho điện thoại và mã truy cập.
+- Bấm **Bật truy cập từ xa (miễn phí)** để tạo liên kết công khai qua Cloudflare Tunnel. Lần đầu app tải `cloudflared.exe` (~65 MB) vào `%APPDATA%\Dyllo Agent`. Chỉ cần token của bạn ở meoai.top; không cần tài khoản hay thẻ.
+- Đóng cửa sổ app: app thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Bấm đúp biểu tượng khay để mở lại. Chọn **Thoát hẳn** trong menu chuột phải của biểu tượng khay để tắt hẳn.
+- Giao diện web có đủ: danh sách dự án, chat, gửi tin, dừng, duyệt lệnh, đổi model `auto`.
+
+**Kỹ năng, MCP, agent con, bộ định tuyến model**
+
+- **Kỹ năng**: đặt tệp `.md` trong `<dự án>\.dyllo\skills\` hoặc `%APPDATA%\Dyllo Agent\skills\`. Phần đầu tệp có `name:` và `description:` giữa hai dòng `---`, sau đó là hướng dẫn. Agent gọi `use_skill` khi việc khớp mô tả.
+- **MCP**: sửa `%APPDATA%\Dyllo Agent\mcp.json`, mục `servers` gồm `command`, `args`, `env`. Công cụ MCP hiện với agent dưới tên `mcp__<server>__<tool>`.
+- **Agent con**: agent gọi `spawn_subagent(task)` để tách việc tìm kiếm/đọc nhiều tệp sang ngữ cảnh riêng.
+- **Bộ định tuyến**: chọn model **Tự động (router)** trong bảng model hoặc nhập `auto` trong Cài đặt. Agent tự chọn model rẻ/nhanh cho việc thường, model mạnh cho việc khó, model nhìn ảnh khi có ảnh, và tự thử model khác khi lỗi.
 
 ## Cấu hình và bảo mật
 
@@ -99,7 +117,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.8.1_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.9.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 
@@ -110,9 +128,13 @@ Dyllo-Agent/
 │  │  ├─ index.html
 │  │  ├─ styles.css
 │  │  ├─ app.js              logic giao diện
+│  │  ├─ webui.html          giao diện web cho điện thoại/trình duyệt
 │  │  └─ markdown.js         hiển thị markdown và tô màu mã
 │  └─ src-tauri/             lõi app (Rust)
-│     ├─ src/lib.rs          agent, công cụ, gọi API
+│     ├─ src/lib.rs          agent, công cụ, gọi API, bộ định tuyến
+│     ├─ src/net.rs          tìm web, đọc trang, chụp ảnh trang web
+│     ├─ src/mcp.rs          MCP client (stdio)
+│     ├─ src/server.rs       máy chủ web nội bộ và Cloudflare Tunnel
 │     ├─ src/main.rs         mở cửa sổ app
 │     ├─ tauri.conf.json     cấu hình app và bộ cài
 │     ├─ capabilities/       quyền cửa sổ

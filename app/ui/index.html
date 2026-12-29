@@ -281,8 +281,8 @@
         <input id="set-model" type="text" list="model-options" placeholder="Chọn hoặc nhập tên model" spellcheck="false" autocomplete="off">
         <button class="btn ghost sm" id="set-fetch" type="button">Lấy danh sách model</button>
       </div>
-      <datalist id="model-options"></datalist>
-      <small id="set-status">Chưa kiểm tra kết nối.</small>
+      <datalist id="model-options"><option value="auto"></option></datalist>
+      <small id="set-status">Chưa kiểm tra kết nối. Nhập <b>auto</b> để bật bộ định tuyến tự chọn model theo việc.</small>
     </div>
     <label class="field">
       <span>Mức suy luận</span>
@@ -295,6 +295,16 @@
       </select>
       <small>Gửi kèm reasoning_effort khi gọi API. Có tác dụng khi API key trên meoai.top đặt “Chỉ khi client không truyền”.</small>
     </label>
+    <div class="web-box">
+      <div class="web-title">MÁY CHỦ WEB &amp; ĐIỆN THOẠI</div>
+      <div id="web-info" class="web-info">Đang đọc…</div>
+      <div class="web-actions">
+        <button class="btn ghost sm" id="web-copy" type="button">Sao chép liên kết</button>
+        <button class="btn ghost sm" id="tunnel-toggle" type="button">Bật truy cập từ xa (miễn phí)</button>
+        <button class="btn ghost sm" id="open-cfg" type="button">Mở thư mục cấu hình</button>
+      </div>
+      <small>Đóng cửa sổ app sẽ thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Kỹ năng: tệp <b>.dyllo/skills/*.md</b> trong dự án. MCP: tệp <b>mcp.json</b> trong thư mục cấu hình.</small>
+    </div>
     <div class="modal-actions">
       <button class="btn ghost" id="settings-cancel">Huỷ</button>
       <button class="btn primary" id="settings-save">Lưu</button>

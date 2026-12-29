@@ -7,12 +7,16 @@ use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{mpsc, Arc, Mutex};
+use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
-use tauri::{AppHandle, Emitter, State};
+use tauri::{AppHandle, Emitter, Manager, State};
 
-const VERSION: &str = "1.8.1";
+mod mcp;
+mod net;
+mod server;
+
+const VERSION: &str = "1.9.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -36,6 +40,36 @@ struct Config {
     reasoning: String,
     #[serde(default)]
     root: String,
+    #[serde(default = "default_true")]
+    web_enabled: bool,
+    #[serde(default = "default_port")]
+    web_port: u16,
+    #[serde(default)]
+    web_token: String,
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_port() -> u16 {
+    4870
+}
+
+fn gen_token() -> String {
+    let now = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let mut x = (now as u64) ^ ((std::process::id() as u64) << 32) ^ 0x9E37_79B9_7F4A_7C15;
+    let mut out = String::new();
+    for _ in 0..4 {
+        x ^= x << 13;
+        x ^= x >> 7;
+        x ^= x << 17;
+        out.push_str(&format!("{:08x}", (x & 0xffff_ffff) as u32));
+    }
+    out
 }
 
 fn clean_reasoning(v: &str) -> String {
@@ -60,6 +94,9 @@ impl Default for Config {
             model: String::new(),
             reasoning: String::new(),
             root: String::new(),
+            web_enabled: true,
+            web_port: 4870,
+            web_token: String::new(),
         }
     }
 }
@@ -106,7 +143,22 @@ fn load_config() -> Config {
             if let Some(v) = data.get("root").and_then(|v| v.as_str()) {
                 cfg.root = v.trim().to_string();
             }
+            if let Some(v) = data.get("web_enabled").and_then(|v| v.as_bool()) {
+                cfg.web_enabled = v;
+            }
+            if let Some(v) = data.get("web_port").and_then(|v| v.as_u64()) {
+                if v >= 1024 && v <= 65535 {
+                    cfg.web_port = v as u16;
+                }
+            }
+            if let Some(v) = data.get("web_token").and_then(|v| v.as_str()) {
+                cfg.web_token = v.trim().to_string();
+            }
         }
+    }
+    if cfg.web_token.is_empty() {
+        cfg.web_token = gen_token();
+        let _ = save_config(&cfg);
     }
     for (key, env) in [
         ("base_url", "DYLLO_BASE_URL"),
@@ -135,6 +187,9 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         "model": cfg.model.trim(),
         "reasoning": cfg.reasoning.trim(),
         "root": cfg.root.trim(),
+        "web_enabled": cfg.web_enabled,
+        "web_port": cfg.web_port,
+        "web_token": cfg.web_token.trim(),
     });
     let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     fs::write(config_path(), text + "\n").map_err(|e| format!("Không ghi được config.json: {e}"))
@@ -150,6 +205,7 @@ struct Inner {
     running: AtomicBool,
     confirm_tx: Mutex<Option<mpsc::Sender<bool>>>,
     child_pid: Mutex<Option<u32>>,
+    chats: Mutex<Vec<Value>>,
 }
 
 #[derive(Clone)]
@@ -157,12 +213,69 @@ struct AppState {
     inner: Arc<Inner>,
 }
 
-fn emit(app: &AppHandle, payload: Value) {
-    let _ = app.emit(EV, payload);
+type BusSink = mpsc::Sender<String>;
+static BUS: OnceLock<Mutex<Vec<BusSink>>> = OnceLock::new();
+static RUN_CHAT: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn bus() -> &'static Mutex<Vec<BusSink>> {
+    BUS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+pub(crate) fn bus_subscribe() -> mpsc::Receiver<String> {
+    let (tx, rx) = mpsc::channel();
+    bus().lock().unwrap().push(tx);
+    rx
+}
+
+pub(crate) fn bus_broadcast(payload: &Value) {
+    let line = payload.to_string();
+    let mut list = bus().lock().unwrap();
+    list.retain(|tx| tx.send(line.clone()).is_ok());
+}
+
+pub(crate) fn set_run_chat(id: &str) {
+    *RUN_CHAT.get_or_init(|| Mutex::new(String::new())).lock().unwrap() = id.to_string();
+}
+
+fn emit(app: Option<&AppHandle>, mut payload: Value) {
+    let ty = payload.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    if payload.get("chat_id").is_none() && !ty.is_empty() && ty != "chats_changed" && ty != "tunnel" {
+        let cid = RUN_CHAT.get_or_init(|| Mutex::new(String::new())).lock().unwrap().clone();
+        if !cid.is_empty() {
+            payload["chat_id"] = json!(cid);
+        }
+    }
+    if let Some(a) = app {
+        let _ = a.emit(EV, payload.clone());
+    }
+    bus_broadcast(&payload);
 }
 
 fn current_root(state: &AppState) -> PathBuf {
     state.inner.root.lock().unwrap().clone()
+}
+
+fn chats_file() -> PathBuf {
+    config_dir().join("chats.json")
+}
+
+fn load_chats_disk() -> Vec<Value> {
+    match fs::read_to_string(chats_file()) {
+        Ok(raw) => match serde_json::from_str::<Value>(&raw) {
+            Ok(Value::Array(v)) => v,
+            Ok(v) => v.get("chats").and_then(|c| c.as_array()).cloned().unwrap_or_default(),
+            Err(_) => Vec::new(),
+        },
+        Err(_) => Vec::new(),
+    }
+}
+
+pub(crate) fn persist_chats(state: &AppState) {
+    let list = state.inner.chats.lock().unwrap().clone();
+    let _ = fs::create_dir_all(config_dir());
+    if let Ok(text) = serde_json::to_string(&Value::Array(list)) {
+        let _ = fs::write(chats_file(), text);
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -227,19 +340,145 @@ fn api_request(cfg: &Config, method: &str, path: &str, body: Option<Value>, time
     Err(last)
 }
 
-fn chat_completion(cfg: &Config, messages: &[Value], tools: Option<Value>) -> Result<Value, String> {
+fn call_model(cfg: &Config, model: &str, messages: &[Value], tools: Option<Value>, reasoning: &str) -> Result<Value, String> {
     let mut body = json!({
-        "model": cfg.model,
+        "model": model,
         "messages": messages,
         "stream": false,
     });
-    if !cfg.reasoning.is_empty() {
-        body["reasoning_effort"] = json!(cfg.reasoning);
+    if !reasoning.is_empty() {
+        body["reasoning_effort"] = json!(reasoning);
     }
     if let Some(t) = tools {
         body["tools"] = t;
     }
     api_request(cfg, "POST", "/chat/completions", Some(body), 180)
+}
+
+// Thong tin tin nhan nguoi dung cuoi: chu va co anh hay khong.
+fn last_user_profile(messages: &[Value]) -> (String, bool) {
+    for m in messages.iter().rev() {
+        if m.get("role").and_then(|v| v.as_str()) != Some("user") {
+            continue;
+        }
+        let mut text = String::new();
+        let mut has_image = false;
+        match m.get("content") {
+            Some(Value::String(s)) => text = s.clone(),
+            Some(Value::Array(parts)) => {
+                for p in parts {
+                    if p.get("type").and_then(|v| v.as_str()) == Some("image_url") {
+                        has_image = true;
+                    }
+                    if let Some(t) = p.get("text").and_then(|v| v.as_str()) {
+                        text.push_str(t);
+                    }
+                }
+            }
+            _ => {}
+        }
+        return (text, has_image);
+    }
+    (String::new(), false)
+}
+
+// Bo dinh tuyen model: chon model theo do kho cua viec va kha nang nhin anh.
+fn route_models(cfg: &Config, messages: &[Value]) -> Vec<String> {
+    let (text, has_image) = last_user_profile(messages);
+    let low = text.to_lowercase();
+    let complex = text.chars().count() > 600
+        || [
+            "refactor", "kiến trúc", "thiết kế", "sửa lỗi", "debug", "tối ưu", "phân tích", "review",
+            "kế hoạch", "plan", "bảo mật", "thuật toán", "tạo dự án", "xây dựng ứng dụng", "viết ứng dụng",
+            "từ đầu", "hoàn chỉnh", "nhiều tệp", "toàn bộ dự án", "kiểm thử", "test",
+        ]
+        .iter()
+        .any(|k| low.contains(k));
+    let mut models = fetch_models_impl(cfg).unwrap_or_default();
+    let skip = ["embed", "whisper", "tts", "dall-e", "moderation", "rerank", "transcribe", "speech", "audio", "flux", "stable-diffusion", "sora", "veo"];
+    models.retain(|m| {
+        let l = m.to_lowercase();
+        !skip.iter().any(|k| l.contains(k))
+    });
+    if models.is_empty() {
+        return vec![cfg.model.clone()];
+    }
+    let cheap = ["flash", "mini", "lite", "haiku", "nano", "small", "instant", "turbo", "free", "air", "8b", "7b", "4b", "3b", "2b", "1b", "scout"];
+    let strong = ["-pro", "pro-", "pro/", "max", "reason", "thinking", "opus", "sonnet", "r1", "qwq", "gpt-5", "o3", "o4", "deepseek-v4", "-v4", "claude", "coder", "-large", "72b", "70b", "32b", "235b"];
+    let vision = ["vision", "-vl", "vl-", "vl/", "omni", "gpt-4o", "gpt-4.1", "gpt-5", "gemini", "claude", "grok-4", "qwen2.5-vl", "qwen3-vl", "glm-4v", "glm-4.5v", "llava", "pixtral"];
+    let mut scored: Vec<(i32, String)> = models
+        .iter()
+        .map(|m| {
+            let l = m.to_lowercase();
+            let mut s = 0i32;
+            if cheap.iter().any(|k| l.contains(k)) {
+                s += if complex { -2 } else { 4 };
+            }
+            if strong.iter().any(|k| l.contains(k)) {
+                s += if complex { 4 } else { 1 };
+            }
+            if has_image {
+                if vision.iter().any(|k| l.contains(k)) {
+                    s += 6;
+                } else {
+                    s -= 5;
+                }
+            }
+            if cfg.model != "auto" && l == cfg.model.to_lowercase() {
+                s += 2;
+            }
+            (s, m.clone())
+        })
+        .collect();
+    scored.sort_by(|a, b| b.0.cmp(&a.0).then_with(|| a.1.cmp(&b.1)));
+    let mut out: Vec<String> = Vec::new();
+    for (_, m) in scored {
+        if !out.contains(&m) {
+            out.push(m);
+        }
+        if out.len() >= 3 {
+            break;
+        }
+    }
+    if cfg.model != "auto" && !cfg.model.is_empty() && !out.contains(&cfg.model) {
+        out.push(cfg.model.clone());
+    }
+    out
+}
+
+fn model_takes_reasoning(model: &str) -> bool {
+    let l = model.to_lowercase();
+    ["reason", "thinking", "deepseek", "claude", "gpt-5", "o3", "o4", "gemini", "qwen", "glm", "kimi", "r1", "-pro", "max"]
+        .iter()
+        .any(|k| l.contains(k))
+}
+
+fn chat_completion(app: Option<&AppHandle>, cfg: &Config, messages: &[Value], tools: Option<Value>) -> Result<(Value, String), String> {
+    if cfg.model != "auto" {
+        let r = call_model(cfg, &cfg.model, messages, tools, &cfg.reasoning)?;
+        return Ok((r, cfg.model.clone()));
+    }
+    let candidates = route_models(cfg, messages);
+    let mut last = String::new();
+    for (i, m) in candidates.iter().enumerate() {
+        let reasoning = if cfg.reasoning.is_empty() {
+            String::new()
+        } else if model_takes_reasoning(m) {
+            cfg.reasoning.clone()
+        } else {
+            String::new()
+        };
+        match call_model(cfg, m, messages, tools.clone(), &reasoning) {
+            Ok(r) => {
+                return Ok((r, m.clone()));
+            }
+            Err(e) => {
+                last = format!("{m}: {e}");
+                emit(app, json!({"type": "route", "model": m, "failed": true}));
+            }
+        }
+    }
+    Err(format!("Bộ định tuyến không gọi được model nào. Lỗi cuối: {last}"))
 }
 
 fn fetch_models_impl(cfg: &Config) -> Result<Vec<String>, String> {
@@ -263,8 +502,8 @@ fn fetch_models_impl(cfg: &Config) -> Result<Vec<String>, String> {
 // Cong cu
 // ---------------------------------------------------------------------------
 
-fn tools() -> Value {
-    json!([
+fn tools(_root: &Path) -> Value {
+    let base = json!([
         {
             "type": "function",
             "function": {
@@ -340,8 +579,97 @@ fn tools() -> Value {
                     "required": ["command"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "web_search",
+                "description": "Search the web (DuckDuckGo) and return titles, links and short snippets.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Search query."}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "fetch_url",
+                "description": "Download a web page by URL and return its visible text (first ~9000 characters).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "Full URL starting with http:// or https://"}
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_preview",
+                "description": "Open a web page in a hidden Chrome/Edge, save a screenshot to disk and return the page title and visible text after JavaScript runs. Use it to check a web page you built or a site.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "Page URL, for example http://localhost:8000 or http://127.0.0.1:5500/index.html"},
+                        "width": {"type": "integer", "description": "Window width in pixels. Default 1280."},
+                        "height": {"type": "integer", "description": "Window height in pixels. Default 800."}
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_open",
+                "description": "Open a URL in the user's normal browser so the user can see it.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "Full URL starting with http:// or https://"}
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "use_skill",
+                "description": "Load the full instructions of a skill by name. Call it before doing a task that matches a skill description. With no name, list all skills.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "name": {"type": "string", "description": "Skill name. Leave empty to list skills."}
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "spawn_subagent",
+                "description": "Start a subagent with a fresh context to do one focused task (research, read many files, small edits) and return its short report. Use it to split big work into smaller parts.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "task": {"type": "string", "description": "Clear, complete task for the subagent, including what to report back."}
+                    },
+                    "required": ["task"]
+                }
+            }
         }
-    ])
+    ]);
+    let mut defs = base.as_array().cloned().unwrap_or_default();
+    defs.extend(mcp::tool_definitions());
+    Value::Array(defs)
 }
 
 // ---------------------------------------------------------------------------
@@ -666,10 +994,111 @@ fn sanitize_history(hist: Vec<Value>) -> Vec<Value> {
 }
 
 fn system_prompt(root: &Path) -> String {
+    let skills = skills_prompt(root);
     format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code and shell commands.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n",
-        root.display()
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+        root.display(),
+        skills
     )
+}
+
+// ---------------------------------------------------------------------------
+// Ky nang (skill): tep .md trong .dyllo/skills va thu muc cau hinh/skills
+// ---------------------------------------------------------------------------
+
+struct Skill {
+    name: String,
+    description: String,
+    body: String,
+}
+
+fn parse_skill_file(path: &Path, fallback_name: &str) -> Option<Skill> {
+    let raw = fs::read_to_string(path).ok()?;
+    let text = raw.replace("\r\n", "\n");
+    let mut name = fallback_name.to_string();
+    let mut description = String::new();
+    let mut body = text.trim().to_string();
+    if text.trim_start().starts_with("---") {
+        let t = text.trim_start().trim_start_matches("---");
+        if let Some(end) = t.find("\n---") {
+            let head = &t[..end];
+            for line in head.lines() {
+                let l = line.trim();
+                if let Some(v) = l.strip_prefix("name:") {
+                    if !v.trim().is_empty() {
+                        name = v.trim().trim_matches('"').to_string();
+                    }
+                } else if let Some(v) = l.strip_prefix("description:") {
+                    description = v.trim().trim_matches('"').to_string();
+                }
+            }
+            body = t[end + 4..].trim().to_string();
+        }
+    }
+    if description.is_empty() {
+        description = body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(120).collect();
+    }
+    Some(Skill { name, description, body })
+}
+
+fn load_skills(root: &Path) -> Vec<Skill> {
+    let mut out: Vec<Skill> = Vec::new();
+    let dirs = [config_dir().join("skills"), root.join(".dyllo").join("skills")];
+    for dir in dirs {
+        let entries = match fs::read_dir(&dir) {
+            Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect::<Vec<_>>(),
+            Err(_) => continue,
+        };
+        let mut entries = entries;
+        entries.sort();
+        for p in entries {
+            if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")).unwrap_or(false) {
+                let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                if let Some(s) = parse_skill_file(&p, &stem) {
+                    if !out.iter().any(|x| x.name == s.name) {
+                        out.push(s);
+                    }
+                }
+            }
+        }
+    }
+    out
+}
+
+fn skills_prompt(root: &Path) -> String {
+    let skills = load_skills(root);
+    if skills.is_empty() {
+        return "Chưa có kỹ năng nào. Bạn có thể tạo kỹ năng mới cho dự án bằng cách ghi tệp .dyllo/skills/<ten>.md, bắt đầu bằng phần đầu:\n---\nname: ten\ndescription: khi nào dùng\n---\nNội dung hướng dẫn.".to_string();
+    }
+    let mut out = String::from("Có các kỹ năng sau. Khi việc khớp mô tả, hãy gọi use_skill(name) để đọc hướng dẫn đầy đủ trước khi làm:\n");
+    for s in skills {
+        out.push_str(&format!("- {}: {}\n", s.name, s.description));
+    }
+    out
+}
+
+fn tool_use_skill(root: &Path, name: &str) -> String {
+    let name = name.trim();
+    let skills = load_skills(root);
+    if name.is_empty() {
+        if skills.is_empty() {
+            return "Chưa có kỹ năng nào trong dự án.".into();
+        }
+        let mut out = String::from("Các kỹ năng hiện có:\n");
+        for s in &skills {
+            out.push_str(&format!("- {}: {}\n", s.name, s.description));
+        }
+        return out;
+    }
+    for s in skills {
+        if s.name.eq_ignore_ascii_case(name) {
+            let chars: Vec<char> = s.body.chars().collect();
+            let body: String = chars.iter().take(9000).collect();
+            return format!("Kỹ năng {}:\n{body}", s.name);
+        }
+    }
+    let names: Vec<String> = load_skills(root).into_iter().map(|s| s.name).collect();
+    format!("LỖI: không có kỹ năng tên '{name}'. Kỹ năng hiện có: {}", if names.is_empty() { "(không có)".to_string() } else { names.join(", ") })
 }
 
 fn resolve_in_root(root: &Path, rel: &str) -> Result<PathBuf, String> {
@@ -866,7 +1295,7 @@ fn kill_tree(pid: u32) {
 #[cfg(not(windows))]
 fn kill_tree(_pid: u32) {}
 
-fn run_command(app: &AppHandle, state: &AppState, root: &Path, command: &str, timeout_secs: u64, auto_approve: bool) -> String {
+fn run_command(app: Option<&AppHandle>, state: &AppState, root: &Path, command: &str, timeout_secs: u64, auto_approve: bool) -> String {
     let command = command.trim();
     if command.is_empty() {
         return "LỖI: thiếu command".into();
@@ -995,7 +1424,7 @@ fn run_command(app: &AppHandle, state: &AppState, root: &Path, command: &str, ti
     format!("[exit code {}]\n{out}", code.unwrap_or(-1))
 }
 
-fn execute_tool(app: &AppHandle, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
+fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
         "list_dir" => tool_list_dir(root, &s("path")),
@@ -1011,7 +1440,91 @@ fn execute_tool(app: &AppHandle, state: &AppState, root: &Path, name: &str, args
             let t = args.get("timeout_seconds").and_then(|v| v.as_i64()).unwrap_or(60);
             run_command(app, state, root, &s("command"), t.max(1) as u64, auto_approve)
         }
+        "web_search" => net::web_search(&s("query")),
+        "fetch_url" => net::fetch_url(&s("url")),
+        "browser_preview" => net::browser_preview(
+            &s("url"),
+            args.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32,
+            args.get("height").and_then(|v| v.as_u64()).unwrap_or(800) as u32,
+        ),
+        "browser_open" => net::browser_open(&s("url")),
+        "use_skill" => tool_use_skill(root, &s("name")),
+        "spawn_subagent" => run_subagent(state, &load_config(), root, &s("task"), auto_approve),
+        _ if mcp::is_mcp_tool(name) => mcp::call_tool(name, args),
         _ => format!("LỖI: không có công cụ tên {name}"),
+    }
+}
+
+// Agent con: chay mot vong lap rieng, tra ve bao cao ngan cho agent chinh.
+fn run_subagent(state: &AppState, cfg: &Config, root: &Path, task: &str, auto_approve: bool) -> String {
+    let task = task.trim();
+    if task.is_empty() {
+        return "LỖI: thiếu task".into();
+    }
+    let mut sub_tools = tools(root);
+    if let Some(arr) = sub_tools.as_array_mut() {
+        arr.retain(|t| {
+            t.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()) != Some("spawn_subagent")
+        });
+    }
+    let mut messages = vec![
+        json!({"role": "system", "content": format!("You are a Dyllo Agent subagent. You do ONE focused task and return a short report to the main agent. Working directory: {}\nUse tools when needed. Do not ask the user questions. Reply in the same language as the task.\n\nSkills:\n{}", root.display(), skills_prompt(root))}),
+        json!({"role": "user", "content": task}),
+    ];
+    let mut report = String::new();
+    for _ in 0..15 {
+        if state.inner.stop.load(Ordering::SeqCst) {
+            return "LỖI: người dùng đã dừng.".into();
+        }
+        let (resp, _model) = match chat_completion(None, cfg, &messages, Some(sub_tools.clone())) {
+            Ok(r) => r,
+            Err(e) => return format!("LỖI subagent: {e}"),
+        };
+        let msg = resp
+            .get("choices")
+            .and_then(|c| c.get(0))
+            .and_then(|c| c.get("message"))
+            .cloned()
+            .unwrap_or_else(|| json!({}));
+        let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let calls = msg.get("tool_calls").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        if !content.trim().is_empty() {
+            report = content.trim().to_string();
+        }
+        if calls.is_empty() {
+            break;
+        }
+        messages.push(json!({"role": "assistant", "content": content, "tool_calls": calls}));
+        for (i, tc) in calls.iter().enumerate() {
+            let f = tc.get("function").cloned().unwrap_or_else(|| json!({}));
+            let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let targs: Value = match f.get("arguments") {
+                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                Some(v @ Value::Object(_)) => v.clone(),
+                _ => json!({}),
+            };
+            let tc_id = tc
+                .get("id")
+                .and_then(|v| v.as_str())
+                .filter(|s| !s.is_empty())
+                .map(|s| s.to_string())
+                .unwrap_or_else(|| format!("sub_{i}"));
+            let result = if name == "run_command" && !auto_approve {
+                "LỖI: agent con không được chạy lệnh shell khi chưa bật Tự chạy lệnh.".to_string()
+            } else {
+                execute_tool(None, state, root, &name, &targs, auto_approve)
+            };
+            messages.push(json!({"role": "tool", "tool_call_id": tc_id, "content": result}));
+        }
+    }
+    if report.is_empty() {
+        report = "Agent con không trả lời nội dung nào.".into();
+    }
+    let chars: Vec<char> = report.chars().collect();
+    if chars.len() > 8000 {
+        format!("{}... (đã cắt bớt)", chars[..8000].iter().collect::<String>())
+    } else {
+        report
     }
 }
 
@@ -1049,7 +1562,7 @@ fn diff_stats(old: &str, new: &str) -> (i64, i64) {
 // Vong lap agent
 // ---------------------------------------------------------------------------
 
-fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool) {
+fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool) {
     state.inner.stop.store(false, Ordering::SeqCst);
     state.inner.running.store(true, Ordering::SeqCst);
 
@@ -1077,7 +1590,7 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
     let mut tokens_in: u64 = 0;
     let mut tokens_out: u64 = 0;
 
-    let send_history = |app: &AppHandle, messages: &Vec<Value>| {
+    let send_history = |app: Option<&AppHandle>, messages: &Vec<Value>| {
         let hist: Vec<Value> = messages
             .iter()
             .filter(|m| m.get("role").and_then(|v| v.as_str()) != Some("system"))
@@ -1090,37 +1603,42 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
     let mut flattened = false;
     'outer: for step in 0..MAX_STEPS {
         if state.inner.stop.load(Ordering::SeqCst) {
-            emit(&app, json!({"type": "stopped"}));
+            emit(app.as_ref(), json!({"type": "stopped"}));
             break 'outer;
         }
-        let resp = match chat_completion(&cfg, &messages, Some(tools())) {
-            Ok(r) => r,
+        let result = match chat_completion(app.as_ref(), &cfg, &messages, Some(tools(&root))) {
+            Ok(r) => Ok(r),
             Err(e) => {
                 if !flattened && has_array_content(&messages) {
                     flatten_images(&mut messages);
                     flattened = true;
-                    match chat_completion(&cfg, &messages, Some(tools())) {
-                        Ok(r2) => r2,
-                        Err(e2) => {
-                            emit(&app, json!({"type": "error", "message": e2}));
-                            break 'outer;
-                        }
-                    }
+                    chat_completion(app.as_ref(), &cfg, &messages, Some(tools(&root)))
                 } else {
-                    emit(&app, json!({"type": "error", "message": e}));
-                    break 'outer;
+                    Err(e)
                 }
+            }
+        };
+        let resp = match result {
+            Ok((r, chosen)) => {
+                if cfg.model == "auto" {
+                    emit(app.as_ref(), json!({"type": "route", "model": chosen, "auto": true}));
+                }
+                r
+            }
+            Err(e) => {
+                emit(app.as_ref(), json!({"type": "error", "message": e}));
+                break 'outer;
             }
         };
         let usage = resp.get("usage").cloned().unwrap_or_else(|| json!({}));
         tokens_in += usage.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
         tokens_out += usage.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-        emit(&app, json!({"type": "usage", "tokens_in": tokens_in, "tokens_out": tokens_out}));
+        emit(app.as_ref(), json!({"type": "usage", "tokens_in": tokens_in, "tokens_out": tokens_out}));
 
         let choices = resp.get("choices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         if choices.is_empty() {
             let err_text = format!("API trả về không có lựa chọn nào: {}", resp.to_string().chars().take(400).collect::<String>());
-            emit(&app, json!({"type": "error", "message": err_text}));
+            emit(app.as_ref(), json!({"type": "error", "message": err_text}));
             break 'outer;
         }
         let msg = choices[0].get("message").cloned().unwrap_or_else(|| json!({}));
@@ -1131,7 +1649,7 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
             .or_else(|| msg.get("reasoning").and_then(|v| v.as_str()))
             .unwrap_or("");
         if !reasoning.is_empty() {
-            emit(&app, json!({"type": "reasoning", "text": reasoning}));
+            emit(app.as_ref(), json!({"type": "reasoning", "text": reasoning}));
         }
 
         let content = match msg.get("content") {
@@ -1146,7 +1664,7 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
         let tool_calls = msg.get("tool_calls").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         if !content.trim().is_empty() {
             emit(
-                &app,
+                app.as_ref(),
                 json!({"type": "assistant", "text": content.trim(), "final": tool_calls.is_empty()}),
             );
         }
@@ -1160,7 +1678,7 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
         }));
         for (idx, tc) in tool_calls.iter().enumerate() {
             if state.inner.stop.load(Ordering::SeqCst) {
-                emit(&app, json!({"type": "stopped"}));
+                emit(app.as_ref(), json!({"type": "stopped"}));
                 break 'outer;
             }
             let fn_obj = tc.get("function").cloned().unwrap_or_else(|| json!({}));
@@ -1183,7 +1701,7 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
                 Value::Object(_) => targs = raw_args.clone(),
                 _ => {}
             }
-            emit(&app, json!({"type": "tool_start", "id": tc_id, "name": name, "args": targs}));
+            emit(app.as_ref(), json!({"type": "tool_start", "id": tc_id, "name": name, "args": targs}));
 
             let result: String;
             let mut ok = false;
@@ -1199,7 +1717,7 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
                 } else {
                     None
                 };
-                result = execute_tool(&app, &state, &root, &name, &targs, auto_approve);
+                result = execute_tool(app.as_ref(), &state, &root, &name, &targs, auto_approve);
                 ok = !result.starts_with("LỖI:") && !result.contains("Người dùng đã từ chối");
                 if ok && (name == "write_file" || name == "replace_in_file") {
                     let path = targs.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
@@ -1211,7 +1729,7 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
                         let before = path_before.unwrap_or_default();
                         let (added, removed) = diff_stats(&before, &after);
                         emit(
-                            &app,
+                            app.as_ref(),
                             json!({"type": "file_changed", "path": path, "action": name, "added": added, "removed": removed}),
                         );
                     }
@@ -1219,7 +1737,7 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
             }
             let duration = started.elapsed().as_secs_f64();
             emit(
-                &app,
+                app.as_ref(),
                 json!({
                     "type": "tool_end",
                     "id": tc_id,
@@ -1238,9 +1756,9 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
         }
     }
 
-    send_history(&app, &messages);
+    send_history(app.as_ref(), &messages);
     state.inner.running.store(false, Ordering::SeqCst);
-    emit(&app, json!({"type": "done"}));
+    emit(app.as_ref(), json!({"type": "done"}));
 }
 
 // ---------------------------------------------------------------------------
@@ -1258,6 +1776,8 @@ fn get_settings(state: State<'_, AppState>) -> Value {
         "root": root.to_string_lossy(),
         "reasoning": cfg.reasoning,
         "version": VERSION,
+        "web_enabled": cfg.web_enabled,
+        "web_port": cfg.web_port,
     })
 }
 
@@ -1375,7 +1895,7 @@ fn read_text_file(state: State<'_, AppState>, path: String) -> Result<Value, Str
 }
 
 #[tauri::command]
-fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, history: Vec<Value>, attachments: Vec<Value>, auto_approve: bool) -> Result<(), String> {
+fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, history: Vec<Value>, attachments: Vec<Value>, auto_approve: bool, chat_id: Option<String>) -> Result<(), String> {
     if state.inner.running.load(Ordering::SeqCst) {
         return Err("Dyllo Agent đang bận. Đợi xong hoặc bấm dừng trước.".into());
     }
@@ -1386,10 +1906,11 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, histor
     if cfg.model.trim().is_empty() {
         return Err("Chưa chọn model. Mở Cài đặt để chọn model.".into());
     }
+    set_run_chat(chat_id.as_deref().unwrap_or(""));
     let root = current_root(&state);
     let st = state.inner().clone();
     thread::spawn(move || {
-        run_agent(app, st, cfg, root, history, text, attachments, auto_approve);
+        run_agent(Some(app), st, cfg, root, history, text, attachments, auto_approve);
     });
     Ok(())
 }
@@ -1409,6 +1930,48 @@ fn answer_confirm(state: State<'_, AppState>, ok: bool) {
     if let Some(tx) = sender {
         let _ = tx.send(ok);
     }
+}
+
+#[tauri::command]
+fn load_chats(state: State<'_, AppState>) -> Vec<Value> {
+    state.inner.chats.lock().unwrap().clone()
+}
+
+#[tauri::command]
+fn store_chats(state: State<'_, AppState>, chats: Vec<Value>) {
+    *state.inner.chats.lock().unwrap() = chats;
+    persist_chats(&state);
+    bus_broadcast(&json!({"type": "chats_changed"}));
+}
+
+#[tauri::command]
+fn server_info(state: State<'_, AppState>) -> Value {
+    server::info(&state)
+}
+
+#[tauri::command]
+async fn tunnel_start(app: AppHandle) -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(move || server::tunnel_start(&app))
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn tunnel_stop() {
+    server::tunnel_stop();
+}
+
+#[tauri::command]
+fn open_config_dir() -> Result<(), String> {
+    let dir = config_dir();
+    let _ = fs::create_dir_all(&dir);
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", ""]).arg(&dir);
+        no_window(&mut cmd).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
 }
 
 #[tauri::command]
@@ -1518,12 +2081,37 @@ pub fn run() {
             running: AtomicBool::new(false),
             confirm_tx: Mutex::new(None),
             child_pid: Mutex::new(None),
+            chats: Mutex::new(load_chats_disk()),
         }),
     };
+    let setup_state = state.clone();
 
     tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            // Mo lai app khi dang chay an: chi hien cua so cu, khong mo them may chu moi.
+            if let Some(w) = app.get_webview_window("main") {
+                let _ = w.show();
+                let _ = w.unminimize();
+                let _ = w.set_focus();
+            }
+        }))
         .plugin(tauri_plugin_dialog::init())
         .manage(state)
+        .setup(move |app| {
+            let handle = app.handle().clone();
+            if let Err(e) = setup_tray(app) {
+                eprintln!("Không tạo được biểu tượng khay: {e}");
+            }
+            server::start(handle, setup_state.clone());
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            // Dong cua so = an xuong khay he thong; may chu web van chay tiep.
+            if let tauri::WindowEvent::CloseRequested { api, .. } = event {
+                api.prevent_close();
+                let _ = window.hide();
+            }
+        })
         .invoke_handler(tauri::generate_handler![
             get_settings,
             save_settings,
@@ -1534,6 +2122,12 @@ pub fn run() {
             send_message,
             stop_agent,
             answer_confirm,
+            load_chats,
+            store_chats,
+            server_info,
+            tunnel_start,
+            tunnel_stop,
+            open_config_dir,
             pick_directory,
             pick_files,
             pick_attach_folder,
@@ -1541,4 +2135,51 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("Lỗi khi chạy Dyllo Agent");
+}
+
+fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    use tauri::menu::{Menu, MenuItem};
+    use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+    let show = MenuItem::with_id(app, "show", "Mở Dyllo Agent", true, None::<&str>)?;
+    let web = MenuItem::with_id(app, "web", "Mở giao diện web", true, None::<&str>)?;
+    let quit = MenuItem::with_id(app, "quit", "Thoát hẳn (tắt máy chủ web)", true, None::<&str>)?;
+    let menu = Menu::with_items(app, &[&show, &web, &quit])?;
+    let icon = app.default_window_icon().cloned();
+    let mut builder = TrayIconBuilder::with_id("dyllo-tray")
+        .menu(&menu)
+        .tooltip("Dyllo Agent")
+        .on_menu_event(|app, event| match event.id.as_ref() {
+            "show" => {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.unminimize();
+                    let _ = w.set_focus();
+                }
+            }
+            "web" => server::open_local_ui(app),
+            "quit" => {
+                server::shutdown();
+                app.exit(0);
+            }
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                let app = tray.app_handle();
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.show();
+                    let _ = w.set_focus();
+                }
+            }
+        });
+    if let Some(i) = icon {
+        builder = builder.icon(i);
+    }
+    builder.build(app)?;
+    Ok(())
 }

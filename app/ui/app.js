@@ -41,8 +41,19 @@ const TOOL_META = {
   read_file: { label: 'Đọc tệp', cls: 'i-purple', icon: SVG.fileText },
   write_file: { label: 'Ghi tệp', cls: 'i-green', icon: SVG.edit },
   replace_in_file: { label: 'Sửa tệp', cls: 'i-amber', icon: SVG.replace },
-  run_command: { label: 'Chạy lệnh', cls: 'i-pink', icon: SVG.run }
+  run_command: { label: 'Chạy lệnh', cls: 'i-pink', icon: SVG.run },
+  web_search: { label: 'Tìm kiếm web', cls: 'i-cyan', icon: SVG.globe },
+  fetch_url: { label: 'Đọc trang web', cls: 'i-cyan', icon: SVG.globe },
+  browser_preview: { label: 'Xem thử trang web', cls: 'i-blue', icon: SVG.globe },
+  browser_open: { label: 'Mở trình duyệt', cls: 'i-blue', icon: SVG.globe },
+  use_skill: { label: 'Dùng kỹ năng', cls: 'i-purple', icon: SVG.sparkle },
+  spawn_subagent: { label: 'Agent con', cls: 'i-green', icon: SVG.sparkle }
 };
+function toolMeta(name) {
+  if (TOOL_META[name]) return TOOL_META[name];
+  if (String(name).indexOf('mcp__') === 0) return { label: 'MCP · ' + String(name).slice(5).replace(/__/g, ' / '), cls: 'i-cyan', icon: SVG.globe };
+  return { label: name, cls: 'i-purple', icon: SVG.sparkle };
+}
 
 const EXT_GROUPS = {
   code: ['py', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'rs', 'go', 'java', 'c', 'h', 'cpp', 'hpp', 'cs', 'rb', 'php', 'swift', 'kt', 'lua', 'sql', 'vue', 'svelte'],
@@ -130,8 +141,43 @@ function loadChats() {
     c.tokens = c.tokens || { in: 0, out: 0 };
   });
 }
-function saveChats() {
+function saveChatsLocal() {
   try { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); } catch (e) {}
+}
+function saveChats() {
+  saveChatsLocal();
+  invoke('store_chats', { chats }).catch(() => {});
+}
+function normalizeChats(list) {
+  (list || []).forEach((c) => {
+    c.exchanges = c.exchanges || [];
+    c.apiMessages = c.apiMessages || [];
+    c.changes = c.changes || [];
+    c.tokens = c.tokens || { in: 0, out: 0 };
+  });
+  return Array.isArray(list) ? list : [];
+}
+async function syncChatsFromBackend() {
+  try {
+    const remote = await invoke('load_chats');
+    const local = normalizeChats(chats);
+    const backend = Array.isArray(remote) ? normalizeChats(remote) : [];
+    // Gop chat cu trong localStorage (ban truoc) voi chat trong may chu web.
+    const map = new Map();
+    for (const c of local) map.set(c.id, c);
+    for (const c of backend) {
+      const old = map.get(c.id);
+      if (!old || (c.updatedAt || 0) >= (old.updatedAt || 0)) map.set(c.id, c);
+    }
+    chats = Array.from(map.values()).sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    if (chats.length || backend.length) {
+      saveChatsLocal();
+      if (chats.length !== backend.length || chats.some((c) => !backend.some((b) => b.id === c.id))) {
+        invoke('store_chats', { chats }).catch(() => {});
+      }
+      renderAll();
+    }
+  } catch (e) {}
 }
 function loadUi() {
   try {
@@ -221,7 +267,7 @@ function renderTopbar() {
   $('#panel-root-name').textContent = folderLabel(root);
   const chat = currentChat();
   $('#top-title').textContent = chat ? chat.title : 'Cuộc trò chuyện mới';
-  $('#model-name').textContent = settings.model || 'Chưa chọn model';
+  $('#model-name').textContent = settings.model === 'auto' ? 'Tự động (router)' : (settings.model || 'Chưa chọn model');
   renderReasonUi();
   $('#btn-toggle-panel').classList.toggle('on', ui.panel);
 }
@@ -236,7 +282,7 @@ function renderReasonUi() {
     title.dataset.level = key;
   }
   const rm = $('#reason-model');
-  if (rm) rm.textContent = settings.model || 'Chưa chọn model';
+  if (rm) rm.textContent = settings.model === 'auto' ? 'Tự động (router)' : (settings.model || 'Chưa chọn model');
   const slider = $('#reason-slider');
   if (slider) {
     slider.value = String(idx);
@@ -326,6 +372,10 @@ function argSummary(name, args) {
     const a = args.start_line ? ':' + args.start_line : '';
     return String(args.path || '') + a;
   }
+  if (name === 'web_search') return String(args.query || '');
+  if (name === 'fetch_url' || name === 'browser_preview' || name === 'browser_open') return String(args.url || '');
+  if (name === 'spawn_subagent') return String(args.task || '').slice(0, 80);
+  if (name === 'use_skill') return String(args.name || '');
   return String(args.path || '');
 }
 
@@ -344,7 +394,7 @@ function renderSteps(ex, ei) {
       return;
     }
     if (st.type === 'tool') {
-      const meta = TOOL_META[st.name] || { label: st.name, cls: 'i-purple', icon: SVG.sparkle };
+      const meta = toolMeta(st.name);
       let status = '';
       if (st.status === 'running') status = '<span class="spin"></span>';
       else if (st.ok) status = '<span class="tool-status ok">' + SVG.check + '</span>';
@@ -384,6 +434,7 @@ function renderSteps(ex, ei) {
 function renderExchange(ex, ei) {
   const pending = !ex.done && !ex.error;
   const badge = pending ? '<span class="badge">Đang làm việc</span>' : (ex.stopped ? '<span class="badge">Đã dừng</span>' : '');
+  const modelTag = ex.model ? '<span class="route-tag" title="Model đã dùng">' + esc(ex.model) + '</span>' : '';
   let html = '<div class="exchange" data-ex="' + ei + '">';
   let attHtml = '';
   if (ex.attachments && ex.attachments.length) {
@@ -401,7 +452,7 @@ function renderExchange(ex, ei) {
   }
   html += '<div class="msg-user"><div class="bubble">' + (attHtml || esc(ex.user)) + '</div></div>';
   html += '<div class="msg-assistant"><div class="assistant-avatar"><img src="logo-mark.png" alt="Dyllo"></div><div class="assistant-body">';
-  html += '<div class="assistant-name">Dyllo Agent' + badge + '</div>';
+  html += '<div class="assistant-name">Dyllo Agent' + badge + modelTag + '</div>';
   html += renderSteps(ex, ei);
   if (pending) {
     html += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span><span>Dyllo Agent đang suy nghĩ…</span></div>';
@@ -628,6 +679,10 @@ function renderModelMenu() {
     return;
   }
   let html = '';
+  const autoSel = settings.model === 'auto';
+  html += '<button class="popup-item' + (autoSel ? ' sel' : '') + '" type="button" data-model="auto">' +
+    '<span class="ellipsis">Tự động (router) — chọn model theo việc</span>' +
+    (autoSel ? '<span class="tick">' + SVG.check + '</span>' : '') + '</button>';
   for (const m of models) {
     const sel = m === settings.model;
     html += '<button class="popup-item' + (sel ? ' sel' : '') + '" type="button" data-model="' + esc(m) + '">' +
@@ -704,6 +759,26 @@ function askConfirm(title, text, okLabel) {
   });
 }
 
+let webInfo = { running: false, local: '', lan: '', token: '', tunnel: '' };
+function renderWebInfo() {
+  const box = $('#web-info');
+  if (!box) return;
+  if (!webInfo.running) {
+    box.innerHTML = 'Máy chủ web đang tắt.';
+    return;
+  }
+  let h = '<div class="web-row"><b>Trên máy này:</b> <code>' + esc(webInfo.local) + '</code></div>';
+  if (webInfo.lan) h += '<div class="web-row"><b>Cùng Wi-Fi (điện thoại):</b> <code>' + esc(webInfo.lan) + '</code></div>';
+  if (webInfo.tunnel) h += '<div class="web-row"><b>Từ xa (mạng khác, 4G):</b> <code>' + esc(webInfo.tunnel + '/?t=' + webInfo.token) + '</code></div>';
+  else h += '<div class="web-row web-dim">Từ xa: chưa bật. Bấm “Bật truy cập từ xa” (miễn phí, lần đầu tải cloudflared ~65 MB).</div>';
+  box.innerHTML = h;
+  const tb = $('#tunnel-toggle');
+  if (tb && !tb.disabled) tb.textContent = webInfo.tunnel ? 'Tắt truy cập từ xa' : 'Bật truy cập từ xa (miễn phí)';
+}
+async function refreshWebInfo() {
+  try { webInfo = await invoke('server_info'); } catch (e) {}
+  renderWebInfo();
+}
 function fillSettingsForm() {
   $('#set-base').value = settings.base_url || '';
   $('#set-key').value = settings.api_key || '';
@@ -716,6 +791,7 @@ function fillSettingsForm() {
 function openSettings() {
   fillSettingsForm();
   $('#settings-overlay').classList.remove('hidden');
+  refreshWebInfo();
   setTimeout(() => $('#set-base').focus(), 40);
 }
 function closeSettings() {
@@ -900,7 +976,7 @@ async function onSend() {
   renderMessages(true);
   updateComposer();
   try {
-    await invoke('send_message', { text, history: chat.apiMessages || [], attachments: atts.map((a) => ({ name: a.name, kind: a.kind, path: a.path || '', data_url: a.data_url || '' })), autoApprove: $('#auto-run').checked });
+    await invoke('send_message', { text, history: chat.apiMessages || [], attachments: atts.map((a) => ({ name: a.name, kind: a.kind, path: a.path || '', data_url: a.data_url || '' })), autoApprove: $('#auto-run').checked, chatId: chat.id });
   } catch (e) {
     ex.error = String(e && e.message ? e.message : e);
     ex.done = true;
@@ -917,9 +993,16 @@ function handleEvent(ev) {
   const chat = chats.find((c) => c.id === activeChatId);
   const ex = chat && chat.exchanges[activeExIndex];
   if (ev.type === 'confirm_request') {
+    if (ev.chat_id && activeChatId && ev.chat_id !== activeChatId) return;
     showConfirm(ev.command);
     return;
   }
+  if (ev.type === 'tunnel') {
+    webInfo.tunnel = ev.url || '';
+    renderWebInfo();
+    return;
+  }
+  if (ev.chat_id && activeChatId && ev.chat_id !== activeChatId) return;
   if (!chat || !ex) return;
   switch (ev.type) {
     case 'reasoning':
@@ -963,6 +1046,9 @@ function handleEvent(ev) {
       refreshPanelSoon();
       break;
     }
+    case 'route':
+      if (!ev.failed) ex.model = ev.model || '';
+      break;
     case 'history':
       chat.apiMessages = ev.messages || [];
       saveChats();
@@ -1373,6 +1459,33 @@ function bindUi() {
   };
   $('#set-fetch').onclick = fetchModelsInSettings;
   $('#settings-overlay').onclick = (e) => { if (e.target === $('#settings-overlay')) closeSettings(); };
+  $('#web-copy').onclick = async () => {
+    const link = webInfo.tunnel ? webInfo.tunnel + '/?t=' + webInfo.token : (webInfo.lan || webInfo.local);
+    const ok = await copyText(link);
+    toast(ok ? 'Đã sao chép liên kết' : 'Không sao chép được');
+  };
+  $('#open-cfg').onclick = () => { invoke('open_config_dir').catch(() => {}); };
+  $('#tunnel-toggle').onclick = async () => {
+    const b = $('#tunnel-toggle');
+    if (webInfo.tunnel) {
+      try { await invoke('tunnel_stop'); } catch (e) {}
+      webInfo.tunnel = '';
+      renderWebInfo();
+      toast('Đã tắt truy cập từ xa');
+      return;
+    }
+    b.disabled = true;
+    b.textContent = 'Đang bật… (lần đầu tải cloudflared, có thể 1 phút)';
+    try {
+      const r = await invoke('tunnel_start');
+      webInfo.tunnel = (r && r.url) || '';
+      toast('Đã bật truy cập từ xa');
+    } catch (e) {
+      toast(String(e && e.message ? e.message : e), 4500);
+    }
+    b.disabled = false;
+    renderWebInfo();
+  };
   ['set-base', 'set-key', 'set-model'].forEach((id) => {
     $('#' + id).addEventListener('keydown', (e) => { if (e.key === 'Enter') saveSettings(); });
   });
@@ -1447,6 +1560,19 @@ async function boot() {
   $('#sb-version').textContent = 'v' + (settings.version || '');
   bindUi();
   await listen('dyllo-event', (e) => handleEvent(e.payload));
+  await syncChatsFromBackend();
+  await listen('chats_changed', async () => {
+    if (running) return;
+    try {
+      const list = await invoke('load_chats');
+      if (Array.isArray(list)) {
+        chats = normalizeChats(list);
+        if (currentChatId && !chats.some((c) => c.id === currentChatId)) currentChatId = null;
+        saveChatsLocal();
+        renderAll();
+      }
+    } catch (err) {}
+  });
   renderAll();
   autoGrow();
   if (!settings.api_key || !settings.model) setTimeout(openSettings, 450);
