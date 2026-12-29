@@ -17,7 +17,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.13.0";
+const VERSION: &str = "1.14.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -501,6 +501,99 @@ fn chat_completion(app: Option<&AppHandle>, cfg: &Config, messages: &[Value], to
         }
     }
     Err(format!("Bộ định tuyến không gọi được model nào. Lỗi cuối: {last}"))
+}
+
+fn cut_chars(s: &str, n: usize) -> String {
+    if s.chars().count() <= n {
+        s.to_string()
+    } else {
+        s.chars().take(n).collect::<String>() + "…"
+    }
+}
+
+fn parse_suggestions(raw: &str) -> Vec<String> {
+    let t = raw.trim();
+    let t = t.strip_prefix("```json").or_else(|| t.strip_prefix("```")).unwrap_or(t);
+    let t = t.trim_end_matches("```").trim();
+    let mut items: Vec<String> = Vec::new();
+    if let (Some(a), Some(b)) = (t.find('['), t.rfind(']')) {
+        if b > a {
+            if let Ok(v) = serde_json::from_str::<Value>(&t[a..=b]) {
+                if let Some(arr) = v.as_array() {
+                    for x in arr {
+                        if let Some(s) = x.as_str() {
+                            items.push(s.to_string());
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if items.is_empty() {
+        for line in t.lines() {
+            let mut s = line.trim().trim_start_matches(['-', '*', '•']).trim();
+            if s.chars().next().map(|c| c.is_ascii_digit()).unwrap_or(false) {
+                if let Some(pos) = s.find(|c: char| c == '.' || c == ')') {
+                    s = s[pos + 1..].trim();
+                }
+            }
+            let s = s.trim_matches('"').trim();
+            if !s.is_empty() {
+                items.push(s.to_string());
+            }
+        }
+    }
+    let mut out: Vec<String> = Vec::new();
+    for it in items {
+        let s = it.trim().trim_matches('"').trim().to_string();
+        let n = s.chars().count();
+        if n < 2 || n > 64 {
+            continue;
+        }
+        if out.iter().any(|x| x.to_lowercase() == s.to_lowercase()) {
+            continue;
+        }
+        out.push(s);
+        if out.len() >= 4 {
+            break;
+        }
+    }
+    out
+}
+
+// Goi y ngan cho luot tiep theo, sinh bang mot lan goi API nho sau cau tra loi.
+fn generate_suggestions(cfg: &Config, user_text: &str, final_text: &str) -> Vec<String> {
+    if final_text.trim().is_empty() {
+        return Vec::new();
+    }
+    let msgs = vec![
+        json!({"role": "system", "content": "You suggest short follow-up requests for a chat with an AI coding agent. Read the user's request and the assistant's reply. Write 4 suggestions for what the user may want to ask next. Use the same language as the user's request. Each suggestion has 2 to 6 words, starts with a verb, and is clearly different from the others. Do not repeat work that is already done. Reply with only a JSON array of strings."}),
+        json!({"role": "user", "content": format!("User request:\n{}\n\nAssistant reply:\n{}", cut_chars(user_text, 1200), cut_chars(final_text, 4000))}),
+    ];
+    let models: Vec<String> = if cfg.model != "auto" && !cfg.model.is_empty() {
+        vec![cfg.model.clone()]
+    } else {
+        route_models(cfg, &msgs).into_iter().take(2).collect()
+    };
+    for m in models {
+        let body = json!({"model": m, "messages": msgs, "stream": false, "temperature": 0.6, "max_tokens": 400});
+        if let Ok(resp) = api_request(cfg, "POST", "/chat/completions", Some(body), 25) {
+            let content = match resp.pointer("/choices/0/message/content") {
+                Some(Value::String(s)) => s.clone(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(""),
+                _ => String::new(),
+            };
+            let items = parse_suggestions(&content);
+            if !items.is_empty() {
+                return items;
+            }
+        }
+    }
+    Vec::new()
 }
 
 fn fetch_models_impl(cfg: &Config) -> Result<Vec<String>, String> {
@@ -2891,6 +2984,8 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
     };
 
     let mut flattened = false;
+    let mut final_text = String::new();
+    let mut had_error = false;
     let mut edited_any = false;
     let mut reviewed = false;
     let mut check_attempted = false;
@@ -2922,6 +3017,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 r
             }
             Err(e) => {
+                had_error = true;
                 emit(app.as_ref(), json!({"type": "error", "message": e}));
                 break 'outer;
             }
@@ -2933,6 +3029,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
 
         let choices = resp.get("choices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         if choices.is_empty() {
+            had_error = true;
             let err_text = format!("API trả về không có lựa chọn nào: {}", resp.to_string().chars().take(400).collect::<String>());
             emit(app.as_ref(), json!({"type": "error", "message": err_text}));
             break 'outer;
@@ -2964,6 +3061,9 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             let failed_check = edited_any && check_failed;
             let need_nudge = edited_any && (missing_review || missing_check || failed_check) && verify_nudges < MAX_VERIFY_NUDGES;
             if !content.trim().is_empty() {
+                if !need_nudge {
+                    final_text = content.trim().to_string();
+                }
                 emit(
                     app.as_ref(),
                     json!({"type": "assistant", "text": content.trim(), "final": !need_nudge}),
@@ -3181,6 +3281,12 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
         }
     }
 
+    if !had_error && !state.inner.stop.load(Ordering::SeqCst) && !final_text.is_empty() {
+        let items = generate_suggestions(&cfg, &text, &final_text);
+        if !items.is_empty() {
+            emit(app.as_ref(), json!({"type": "suggestions", "items": items}));
+        }
+    }
     send_history(app.as_ref(), &messages);
     state.inner.running.store(false, Ordering::SeqCst);
     emit(app.as_ref(), json!({"type": "done"}));

@@ -33,7 +33,10 @@ const SVG = {
   edit: '<svg viewBox="0 0 16 16"><path d="M9.5 2.5l4 4-7 7-4.5.5.5-4.5z"/></svg>',
   replace: '<svg viewBox="0 0 16 16"><path d="M3 5.5h9l-2.2-2.2M13 10.5H4l2.2 2.2"/></svg>',
   run: '<svg viewBox="0 0 16 16"><path d="M3.5 4.5L7 8l-3.5 3.5M8.5 12h4"/></svg>',
-  warn: '<svg viewBox="0 0 16 16"><path d="M8 2.2l6 10.8H2z"/><path d="M8 6.5v3M8 11.4v.2"/></svg>'
+  warn: '<svg viewBox="0 0 16 16"><path d="M8 2.2l6 10.8H2z"/><path d="M8 6.5v3M8 11.4v.2"/></svg>',
+  thumbUp: '<svg viewBox="0 0 16 16"><path d="M5.5 7.2V13M5.5 7.2l2.1-4.3c.4-.9 1.9-.7 2 .3l-.3 3h2.9c.9 0 1.5.8 1.3 1.6l-1 3.9c-.2.7-.8 1.1-1.5 1.1H5.5M5.5 7.2H3.6c-.6 0-1.1.5-1.1 1.1v3.6c0 .6.5 1.1 1.1 1.1h1.9"/></svg>',
+  thumbDown: '<svg viewBox="0 0 16 16"><path d="M10.5 8.8V3M10.5 8.8l-2.1 4.3c-.4.9-1.9.7-2-.3l.3-3H3.8c-.9 0-1.5-.8-1.3-1.6l1-3.9c.2-.7.8-1.1 1.5-1.1h6.5M10.5 8.8h1.9c.6 0 1.1-.5 1.1-1.1V4.1c0-.6-.5-1.1-1.1-1.1h-1.9"/></svg>',
+  retry: '<svg viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 0 1 9-3.6l1.7 1.8M13.5 2.7v3.5H10M13.2 8a5.2 5.2 0 0 1-9 3.6l-1.7-1.8M2.5 13.3v-3.5H6"/></svg>'
 };
 
 const TOOL_META = {
@@ -447,7 +450,17 @@ function renderSteps(ex, ei) {
   return html;
 }
 
+function answerText(ex) {
+  const steps = (ex && ex.steps) || [];
+  const texts = steps.filter((s) => s.type === 'text' && (s.text || '').trim());
+  const finals = texts.filter((s) => s.final);
+  if (finals.length) return finals[finals.length - 1].text.trim();
+  return texts.map((s) => s.text.trim()).join('\n\n');
+}
+
 function renderExchange(ex, ei) {
+  const chat = currentChat();
+  const isLast = !!chat && ei === chat.exchanges.length - 1;
   const pending = !ex.done && !ex.error;
   const badge = pending ? '<span class="badge">Đang làm việc</span>' : (ex.stopped ? '<span class="badge">Đã dừng</span>' : '');
   const modelTag = ex.model ? '<span class="route-tag" title="Model đã dùng">' + esc(ex.model) + '</span>' : '';
@@ -477,11 +490,30 @@ function renderExchange(ex, ei) {
     html += '<div class="msg-error">' + SVG.warn + '<div>' + esc(ex.error) + '</div></div>';
   }
   html += '</div></div>';
+  const answer = answerText(ex);
+  const hasText = !!answer;
+  const canRetry = isLast && !running && !!ex.user && !(ex.attachments && ex.attachments.length);
+  if (isLast && ex.done && !ex.error && !ex.stopped && ex.suggestions && ex.suggestions.length) {
+    html += '<div class="sugg-row">';
+    for (const s of ex.suggestions) {
+      html += '<button class="sugg-chip" type="button" data-prompt="' + esc(s) + '" title="Gửi gợi ý này">' +
+        SVG.check.replace('<svg ', '<svg width="13" height="13" ') + '<span>' + esc(s) + '</span></button>';
+    }
+    html += '</div>';
+  }
   if (ex.done) {
-    const chat = currentChat();
     const dur = (ex.durationMs || 0) / 1000;
     const hasChanges = chat && chat.changes && chat.changes.length;
-    html += '<div class="msg-footer"><span>' + (dur >= 0.1 ? dur.toFixed(1) + ' giây' : 'xong') + '</span>' +
+    const fb = ex.feedback || '';
+    let acts = '';
+    if (hasText) {
+      acts += '<button class="ans-btn' + (fb === 'up' ? ' active' : '') + '" data-act="fb-up" type="button" title="Câu trả lời tốt">' + SVG.thumbUp + '</button>' +
+        '<button class="ans-btn down' + (fb === 'down' ? ' active' : '') + '" data-act="fb-down" type="button" title="Câu trả lời chưa tốt">' + SVG.thumbDown + '</button>';
+    }
+    if (canRetry) acts += '<button class="ans-btn" data-act="retry" type="button" title="Trả lời lại">' + SVG.retry + '</button>';
+    if (hasText) acts += '<button class="ans-btn" data-act="copy-answer" type="button" title="Sao chép câu trả lời">' + SVG.copy + '</button>';
+    html += '<div class="msg-footer">' + (acts ? '<div class="ans-actions">' + acts + '</div>' : '') +
+      '<span>' + (dur >= 0.1 ? dur.toFixed(1) + ' giây' : 'xong') + '</span>' +
       (hasChanges ? '<button class="link-btn" data-act="view-changes" type="button">Xem thay đổi →</button>' : '') +
       '</div>';
   }
@@ -1066,6 +1098,12 @@ async function onSend() {
     chats.unshift(chat);
     currentChatId = chat.id;
   }
+  await beginExchange(chat, rawText, atts, chat.apiMessages || []);
+}
+
+async function beginExchange(chat, rawText, atts, history) {
+  const input = $('#input');
+  const text = rawText || 'Hãy xem các tệp đính kèm.';
   input.value = '';
   autoGrow();
   attachments = [];
@@ -1073,7 +1111,8 @@ async function onSend() {
   const ex = {
     user: rawText,
     attachments: atts.map((a) => ({ name: a.name, kind: a.kind, thumb: a.thumb || '' })),
-    steps: [], done: false, error: null, stopped: false, startedAt: Date.now(), durationMs: 0
+    steps: [], done: false, error: null, stopped: false, startedAt: Date.now(), durationMs: 0,
+    suggestions: [], feedback: null
   };
   chat.exchanges.push(ex);
   chat.updatedAt = Date.now();
@@ -1086,7 +1125,7 @@ async function onSend() {
   renderMessages(true);
   updateComposer();
   try {
-    await invoke('send_message', { text, history: chat.apiMessages || [], attachments: atts.map((a) => ({ name: a.name, kind: a.kind, path: a.path || '', data_url: a.data_url || '' })), autoApprove: $('#auto-run').checked, chatId: chat.id });
+    await invoke('send_message', { text, history: history || [], attachments: atts.map((a) => ({ name: a.name, kind: a.kind, path: a.path || '', data_url: a.data_url || '' })), autoApprove: $('#auto-run').checked, chatId: chat.id });
   } catch (e) {
     ex.error = String(e && e.message ? e.message : e);
     ex.done = true;
@@ -1096,6 +1135,30 @@ async function onSend() {
     updateComposer();
   }
   input.focus();
+}
+
+function rebuildHistory(chat, upto) {
+  const out = [];
+  for (let i = 0; i < upto; i++) {
+    const ex = chat.exchanges[i];
+    if (!ex || !ex.done || ex.error) continue;
+    if (ex.user) out.push({ role: 'user', content: ex.user });
+    const ans = answerText(ex);
+    if (ans) out.push({ role: 'assistant', content: ans });
+  }
+  return out;
+}
+
+async function retryExchange(ei) {
+  if (running) return;
+  const chat = currentChat();
+  if (!chat || ei !== chat.exchanges.length - 1) return;
+  const ex = chat.exchanges[ei];
+  if (!ex || !ex.user || (ex.attachments && ex.attachments.length)) return;
+  const history = rebuildHistory(chat, ei);
+  chat.exchanges.splice(ei, 1);
+  chat.apiMessages = history;
+  await beginExchange(chat, ex.user, [], history);
 }
 
 function handleEvent(ev) {
@@ -1177,6 +1240,10 @@ function handleEvent(ev) {
     }
     case 'route':
       if (!ev.failed) ex.model = ev.model || '';
+      break;
+    case 'suggestions':
+      ex.suggestions = Array.isArray(ev.items) ? ev.items.slice(0, 4) : [];
+      saveChats();
       break;
     case 'history':
       chat.apiMessages = ev.messages || [];
@@ -1459,6 +1526,46 @@ function bindUi() {
     onSend();
   };
   $('#messages').onclick = async (e) => {
+    const chip = e.target.closest('.sugg-chip');
+    if (chip) {
+      if (running) return;
+      $('#input').value = chip.dataset.prompt || '';
+      autoGrow();
+      updateComposer();
+      onSend();
+      return;
+    }
+    const fbBtn = e.target.closest('[data-act="fb-up"], [data-act="fb-down"]');
+    if (fbBtn) {
+      const exEl = fbBtn.closest('.exchange');
+      const ch = currentChat();
+      const ex = ch && ch.exchanges[+exEl.dataset.ex];
+      if (ex) {
+        const val = fbBtn.dataset.act === 'fb-up' ? 'up' : 'down';
+        ex.feedback = ex.feedback === val ? null : val;
+        saveChats();
+        renderMessages();
+        if (ex.feedback === 'up') toast('Cảm ơn bạn! Đã đánh dấu câu trả lời tốt.');
+        else if (ex.feedback === 'down') toast('Đã ghi nhận. Bấm Trả lời lại nếu muốn Dyllo Agent làm lại.');
+        else toast('Đã bỏ đánh giá');
+      }
+      return;
+    }
+    const retryBtn = e.target.closest('[data-act="retry"]');
+    if (retryBtn) {
+      const exEl = retryBtn.closest('.exchange');
+      await retryExchange(+exEl.dataset.ex);
+      return;
+    }
+    const copyAns = e.target.closest('[data-act="copy-answer"]');
+    if (copyAns) {
+      const exEl = copyAns.closest('.exchange');
+      const ch = currentChat();
+      const ex = ch && ch.exchanges[+exEl.dataset.ex];
+      const ok = await copyText(ex ? answerText(ex) : '');
+      toast(ok ? 'Đã sao chép câu trả lời' : 'Không sao chép được');
+      return;
+    }
     const copyBtn = e.target.closest('.cb-copy');
     if (copyBtn) {
       const block = copyBtn.closest('.codeblock');
