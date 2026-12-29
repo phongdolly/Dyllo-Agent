@@ -211,28 +211,22 @@ function renderTopbar() {
 function renderSidebar() {
   const q = ($('#chat-search').value || '').trim().toLowerCase();
   const list = $('#chat-list');
-  const filtered = chats.filter((c) => !q || (c.title || '').toLowerCase().includes(q));
+  const rootKey = settings.root || '';
+  // Moi thu muc lam viec co danh sach cuoc tro chuyen rieng.
+  const inRoot = chats.filter((c) => (c.root || '') === rootKey);
+  const filtered = inRoot.filter((c) => !q || (c.title || '').toLowerCase().includes(q));
   if (!filtered.length) {
     list.innerHTML = '<div class="sb-empty">' + (q
       ? 'Không tìm thấy cuộc trò chuyện nào.'
-      : 'Chưa có cuộc trò chuyện. Hãy nhắn việc đầu tiên cho Dyllo Agent.') + '</div>';
+      : 'Chưa có cuộc trò chuyện trong thư mục này. Hãy nhắn việc đầu tiên cho Dyllo Agent.') + '</div>';
     return;
   }
-  const groups = new Map();
-  filtered.forEach((c) => {
-    const key = c.root || '(chưa có thư mục)';
-    if (!groups.has(key)) groups.set(key, []);
-    groups.get(key).push(c);
-  });
-  let html = '';
-  for (const [root, items] of groups) {
-    html += '<div class="sb-group-label">THƯ MỤC · ' + esc(folderLabel(root)) + '</div>';
-    items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-    for (const c of items) {
-      html += '<div class="chat-item' + (c.id === currentChatId ? ' active' : '') + '" data-id="' + esc(c.id) + '">' +
-        '<span class="ci-title">' + esc(c.title || 'Cuộc trò chuyện') + '</span>' +
-        '<span class="ci-time">' + esc(timeAgo(c.updatedAt)) + '</span></div>';
-    }
+  filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  let html = '<div class="sb-group-label">THƯ MỤC · ' + esc(folderLabel(rootKey)) + '</div>';
+  for (const c of filtered) {
+    html += '<div class="chat-item' + (c.id === currentChatId ? ' active' : '') + '" data-id="' + esc(c.id) + '">' +
+      '<span class="ci-title">' + esc(c.title || 'Cuộc trò chuyện') + '</span>' +
+      '<span class="ci-time">' + esc(timeAgo(c.updatedAt)) + '</span></div>';
   }
   list.innerHTML = html;
 }
@@ -679,7 +673,19 @@ function newChat() {
   $('#input').focus();
 }
 
-function openChat(id) {
+async function openChat(id) {
+  const chat = chats.find((c) => c.id === id);
+  if (!chat) return;
+  if (chat.root && chat.root !== settings.root) {
+    try {
+      settings.root = await invoke('set_root', { path: chat.root });
+      treeCache.clear();
+      treeExpanded.clear();
+    } catch (e) {
+      toast(String(e && e.message ? e.message : e), 3200);
+      return;
+    }
+  }
   currentChatId = id;
   previewPath = null;
   toggleModelMenu(false);
@@ -695,6 +701,9 @@ async function pickWorkspace() {
     treeCache.clear();
     treeExpanded.clear();
     previewPath = null;
+    // Doi thu muc thi khong giu cuoc tro chuyen cua thu muc cu.
+    const cur = currentChat();
+    if (cur && (cur.root || '') !== root) currentChatId = null;
     renderAll();
     toast('Thư mục làm việc: ' + basename(root));
   } catch (e) {
@@ -714,6 +723,7 @@ async function onSend() {
   if (!settings.model) { toast('Chưa chọn model. Mở Cài đặt để chọn model.'); openSettings(); return; }
 
   let chat = currentChat();
+  if (chat && (chat.root || '') !== (settings.root || '')) chat = null;
   if (!chat) {
     chat = {
       id: uid(),
