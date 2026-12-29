@@ -1,7 +1,8 @@
 {
   "$schema": "https://schema.tauri.app/config/2",
   "productName": "Dyllo Agent",
-  "version": "1.5.0",
+  "mainBinaryName": "Dyllo Agent",
+  "version": "1.5.1",
   "identifier": "com.dyllo.agent",
   "build": {
     "frontendDist": "../ui"
