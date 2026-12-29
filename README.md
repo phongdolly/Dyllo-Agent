@@ -10,6 +10,7 @@ Dyllo Agent có thể:
 - Tạo tệp mới, ghi đè tệp
 - Sửa một đoạn nhỏ trong tệp
 - Chạy lệnh shell (mặc định hỏi bạn trước)
+- Gọi nhiều công cụ cùng lúc; chạy lệnh nền dài hạn (máy chủ web, theo dõi tệp) có mã `bg1`, `bg2`… để xem lại output và dừng
 - Hiển thị thay đổi tệp, xem trước nội dung tệp, lưu lịch sử trò chuyện
 - Dán ảnh từ bộ nhớ tạm vào tin nhắn, gửi kèm tệp hoặc thư mục
 - Tìm kiếm web, đọc trang web, mở trình duyệt và chụp ảnh xem thử trang web
@@ -20,7 +21,7 @@ Dyllo Agent có thể:
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.9.9_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.10.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -117,7 +118,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.9.9_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.10.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

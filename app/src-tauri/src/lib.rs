@@ -5,8 +5,8 @@ use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
-use std::sync::atomic::{AtomicBool, Ordering};
+use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -16,7 +16,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.9.9";
+const VERSION: &str = "1.10.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -679,6 +679,57 @@ fn tools(_root: &Path) -> Value {
                     "required": ["task"]
                 }
             }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "start_background_command",
+                "description": "Start a long-running shell command in the background (dev server, watcher, big build). Returns an id like bg1 to read its output and stop it later. Do not use run_command for servers that never exit.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "command": {"type": "string", "description": "Shell command to run in the working directory."}
+                    },
+                    "required": ["command"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_background_output",
+                "description": "Read the output of a background command by its id (for example bg1). Returns status and the latest output.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Background command id, for example bg1."},
+                        "wait_seconds": {"type": "integer", "description": "Optional: wait up to this many seconds for new output or for the command to finish. Default 0, max 60."}
+                    },
+                    "required": ["id"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "list_background_commands",
+                "description": "List all background commands with their id, state (running or exited), exit code, pid and command text.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "stop_background_command",
+                "description": "Stop a background command and its child processes by id. The output log stays readable.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Background command id, for example bg1."}
+                    },
+                    "required": ["id"]
+                }
+            }
         }
     ]);
     let mut defs = base.as_array().cloned().unwrap_or_default();
@@ -1010,7 +1061,7 @@ fn sanitize_history(hist: Vec<Value>) -> Vec<Value> {
 fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
     format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
     )
@@ -1309,45 +1360,264 @@ fn kill_tree(pid: u32) {
 #[cfg(not(windows))]
 fn kill_tree(_pid: u32) {}
 
+// Hoi nguoi dung truoc khi chay lenh shell. Tra ve true neu duoc dong y.
+fn confirm_command(app: Option<&AppHandle>, state: &AppState, command: &str) -> bool {
+    let (tx, rx) = mpsc::channel::<bool>();
+    *state.inner.confirm_tx.lock().unwrap() = Some(tx);
+    emit(app, json!({"type": "confirm_request", "command": command}));
+    let mut decision: Option<bool> = None;
+    let deadline = Instant::now() + Duration::from_secs(600);
+    while Instant::now() < deadline {
+        if state.inner.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(120)) {
+            Ok(v) => {
+                decision = Some(v);
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    *state.inner.confirm_tx.lock().unwrap() = None;
+    decision == Some(true)
+}
+
+// ---------------------------------------------------------------------------
+// Lenh nen chay dai han (id bg1, bg2, ...)
+// ---------------------------------------------------------------------------
+
+struct BgProc {
+    id: String,
+    command: String,
+    child: Child,
+    pid: u32,
+    log: PathBuf,
+    started: Instant,
+    exit: Option<i32>,
+}
+
+static BG_PROCS: OnceLock<Mutex<Vec<BgProc>>> = OnceLock::new();
+static BG_SEQ: AtomicU64 = AtomicU64::new(0);
+const MAX_BG_OUTPUT: usize = 10_000;
+
+fn bg_procs() -> &'static Mutex<Vec<BgProc>> {
+    BG_PROCS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn bg_dir() -> PathBuf {
+    let d = std::env::temp_dir().join("dyllo-bg");
+    let _ = fs::create_dir_all(&d);
+    d
+}
+
+fn bg_refresh(p: &mut BgProc) {
+    if p.exit.is_none() {
+        if let Ok(Some(st)) = p.child.try_wait() {
+            p.exit = Some(st.code().unwrap_or(-1));
+        }
+    }
+}
+
+fn bg_status_line(p: &BgProc) -> String {
+    let secs = p.started.elapsed().as_secs();
+    match p.exit {
+        Some(code) => format!("đã dừng (exit code {code}, sau {secs} giây)"),
+        None => format!("đang chạy (pid {}, {secs} giây)", p.pid),
+    }
+}
+
+fn bg_start(app: Option<&AppHandle>, state: &AppState, root: &Path, command: &str, auto_approve: bool) -> String {
+    let command = command.trim();
+    if command.is_empty() {
+        return "LỖI: thiếu command".into();
+    }
+    if !auto_approve && !confirm_command(app, state, command) {
+        return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".into();
+    }
+    let n = BG_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let id = format!("bg{n}");
+    let log = bg_dir().join(format!("{id}.log"));
+    let file = match fs::File::create(&log) {
+        Ok(f) => f,
+        Err(e) => return format!("LỖI: không tạo được tệp log: {e}"),
+    };
+    let errf = match file.try_clone() {
+        Ok(f) => f,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    let mut cmd = shell_command(command);
+    cmd.current_dir(root)
+        .stdin(Stdio::null())
+        .stdout(Stdio::from(file))
+        .stderr(Stdio::from(errf));
+    #[cfg(windows)]
+    {
+        no_window(&mut cmd);
+    }
+    match cmd.spawn() {
+        Ok(child) => {
+            let pid = child.id();
+            bg_procs().lock().unwrap().push(BgProc {
+                id: id.clone(),
+                command: command.to_string(),
+                child,
+                pid,
+                log,
+                started: Instant::now(),
+                exit: None,
+            });
+            format!(
+                "[mã {id}] Đã chạy nền (pid {pid}). Lệnh: {command}\nXem kết quả: read_background_output(id=\"{id}\"). Dừng: stop_background_command(id=\"{id}\")."
+            )
+        }
+        Err(e) => format!("LỖI: {e}"),
+    }
+}
+
+fn bg_read(id: &str, wait_secs: u64) -> String {
+    let id = id.trim();
+    if id.is_empty() {
+        return "LỖI: thiếu id".into();
+    }
+    let wait = wait_secs.min(60);
+    let log;
+    let start_len;
+    {
+        let mut list = bg_procs().lock().unwrap();
+        let p = match list.iter_mut().find(|p| p.id == id) {
+            Some(p) => p,
+            None => return format!("LỖI: không có lệnh nền mã {id}. Dùng list_background_commands để xem các mã đang có."),
+        };
+        bg_refresh(p);
+        log = p.log.clone();
+        start_len = fs::metadata(&log).map(|m| m.len()).unwrap_or(0);
+    }
+    let deadline = Instant::now() + Duration::from_secs(wait);
+    loop {
+        let (running, len) = {
+            let mut list = bg_procs().lock().unwrap();
+            match list.iter_mut().find(|p| p.id == id) {
+                Some(p) => {
+                    bg_refresh(p);
+                    (p.exit.is_none(), fs::metadata(&p.log).map(|m| m.len()).unwrap_or(0))
+                }
+                None => (false, 0),
+            }
+        };
+        if !running || len > start_len || Instant::now() >= deadline {
+            break;
+        }
+        thread::sleep(Duration::from_millis(200));
+    }
+    let line = {
+        let mut list = bg_procs().lock().unwrap();
+        match list.iter_mut().find(|p| p.id == id) {
+            Some(p) => {
+                bg_refresh(p);
+                bg_status_line(p)
+            }
+            None => "đã bị xoá".to_string(),
+        }
+    };
+    let raw = fs::read(&log).map(|b| String::from_utf8_lossy(&b).to_string()).unwrap_or_default();
+    let trimmed = raw.trim_end();
+    let chars: Vec<char> = trimmed.chars().collect();
+    let body = if trimmed.is_empty() {
+        "(chưa có output)".to_string()
+    } else if chars.len() > MAX_BG_OUTPUT {
+        format!(
+            "... (đã cắt bớt, tổng {} ký tự)\n{}",
+            chars.len(),
+            chars[chars.len() - MAX_BG_OUTPUT..].iter().collect::<String>()
+        )
+    } else {
+        trimmed.to_string()
+    };
+    format!("[mã {id}] {line}\n{body}")
+}
+
+fn bg_list() -> String {
+    let mut list = bg_procs().lock().unwrap();
+    if list.is_empty() {
+        return "Chưa có lệnh nền nào.".to_string();
+    }
+    let mut out = String::new();
+    for p in list.iter_mut() {
+        bg_refresh(p);
+        let cmd: String = p.command.chars().take(140).collect();
+        out.push_str(&format!("{} | {} | {}\n", p.id, bg_status_line(p), cmd.replace('\n', " ")));
+    }
+    out.trim_end().to_string()
+}
+
+fn bg_stop(id: &str) -> String {
+    let id = id.trim();
+    if id.is_empty() {
+        return "LỖI: thiếu id".into();
+    }
+    let mut list = bg_procs().lock().unwrap();
+    let p = match list.iter_mut().find(|p| p.id == id) {
+        Some(p) => p,
+        None => return format!("LỖI: không có lệnh nền mã {id}."),
+    };
+    bg_refresh(p);
+    if let Some(code) = p.exit {
+        return format!("[mã {id}] Lệnh đã dừng trước đó (exit code {code}).");
+    }
+    kill_tree(p.pid);
+    #[cfg(not(windows))]
+    let _ = p.child.kill();
+    let _ = p.child.wait();
+    p.exit = Some(p.child.try_wait().ok().flatten().and_then(|s| s.code()).unwrap_or(-1));
+    format!("[mã {id}] Đã dừng lệnh nền (pid {}).", p.pid)
+}
+
+// Tat app: dung het tien trinh nen.
+pub fn stop_all_background() {
+    if let Some(m) = BG_PROCS.get() {
+        let mut list = m.lock().unwrap();
+        for p in list.iter_mut() {
+            bg_refresh(p);
+            if p.exit.is_none() {
+                kill_tree(p.pid);
+                #[cfg(not(windows))]
+                let _ = p.child.kill();
+                let _ = p.child.wait();
+                p.exit = Some(-1);
+            }
+        }
+    }
+}
+
+// Tren Windows phai dua nguyen cau lenh vao cmd /C (raw_arg), neu khong dau nhay kep bi bien mat.
+fn shell_command(command: &str) -> Command {
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        let mut c = Command::new("cmd");
+        c.arg("/C").raw_arg(command);
+        c
+    }
+    #[cfg(not(windows))]
+    {
+        let mut c = Command::new("sh");
+        c.args(["-c", command]);
+        c
+    }
+}
+
 fn run_command(app: Option<&AppHandle>, state: &AppState, root: &Path, command: &str, timeout_secs: u64, auto_approve: bool) -> String {
     let command = command.trim();
     if command.is_empty() {
         return "LỖI: thiếu command".into();
     }
     let timeout_secs = timeout_secs.clamp(1, 600);
-    if !auto_approve {
-        let (tx, rx) = mpsc::channel::<bool>();
-        *state.inner.confirm_tx.lock().unwrap() = Some(tx);
-        emit(app, json!({"type": "confirm_request", "command": command}));
-        let mut decision: Option<bool> = None;
-        let deadline = Instant::now() + Duration::from_secs(600);
-        while Instant::now() < deadline {
-            if state.inner.stop.load(Ordering::SeqCst) {
-                break;
-            }
-            match rx.recv_timeout(Duration::from_millis(120)) {
-                Ok(v) => {
-                    decision = Some(v);
-                    break;
-                }
-                Err(mpsc::RecvTimeoutError::Timeout) => continue,
-                Err(mpsc::RecvTimeoutError::Disconnected) => break,
-            }
-        }
-        *state.inner.confirm_tx.lock().unwrap() = None;
-        if decision != Some(true) {
-            return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".into();
-        }
+    if !auto_approve && !confirm_command(app, state, command) {
+        return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".into();
     }
-    let mut cmd = if cfg!(windows) {
-        let mut c = Command::new("cmd");
-        c.args(["/C", command]);
-        c
-    } else {
-        let mut c = Command::new("sh");
-        c.args(["-c", command]);
-        c
-    };
+    let mut cmd = shell_command(command);
     cmd.current_dir(root).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
     #[cfg(windows)]
     {
@@ -1454,6 +1724,13 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
             let t = args.get("timeout_seconds").and_then(|v| v.as_i64()).unwrap_or(60);
             run_command(app, state, root, &s("command"), t.max(1) as u64, auto_approve)
         }
+        "start_background_command" => bg_start(app, state, root, &s("command"), auto_approve),
+        "read_background_output" => bg_read(
+            &s("id"),
+            args.get("wait_seconds").and_then(|v| v.as_i64()).unwrap_or(0).max(0) as u64,
+        ),
+        "list_background_commands" => bg_list(),
+        "stop_background_command" => bg_stop(&s("id")),
         "web_search" => net::web_search(&s("query")),
         "fetch_url" => net::fetch_url(&s("url")),
         "browser_preview" => net::browser_preview(
@@ -1523,7 +1800,7 @@ fn run_subagent(state: &AppState, cfg: &Config, root: &Path, task: &str, auto_ap
                 .filter(|s| !s.is_empty())
                 .map(|s| s.to_string())
                 .unwrap_or_else(|| format!("sub_{i}"));
-            let result = if name == "run_command" && !auto_approve {
+            let result = if (name == "run_command" || name == "start_background_command") && !auto_approve {
                 "LỖI: agent con không được chạy lệnh shell khi chưa bật Tự chạy lệnh.".to_string()
             } else {
                 execute_tool(None, state, root, &name, &targs, auto_approve)
@@ -1575,6 +1852,35 @@ fn diff_stats(old: &str, new: &str) -> (i64, i64) {
 // ---------------------------------------------------------------------------
 // Vong lap agent
 // ---------------------------------------------------------------------------
+
+fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, targs: &Value, auto_approve: bool) -> (String, bool) {
+    let path_before = if name == "write_file" || name == "replace_in_file" {
+        let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        resolve_in_root(root, p)
+            .ok()
+            .and_then(|f| if f.is_file() { fs::read_to_string(f).ok() } else { None })
+    } else {
+        None
+    };
+    let result = execute_tool(app, state, root, name, targs, auto_approve);
+    let ok = !result.starts_with("LỖI:") && !result.contains("Người dùng đã từ chối");
+    if ok && (name == "write_file" || name == "replace_in_file") {
+        let path = targs.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        if !path.is_empty() {
+            let after = resolve_in_root(root, &path)
+                .ok()
+                .and_then(|f| fs::read_to_string(f).ok())
+                .unwrap_or_default();
+            let before = path_before.unwrap_or_default();
+            let (added, removed) = diff_stats(&before, &after);
+            emit(
+                app,
+                json!({"type": "file_changed", "path": path, "action": name, "added": added, "removed": removed}),
+            );
+        }
+    }
+    (result, ok)
+}
 
 fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool) {
     state.inner.stop.store(false, Ordering::SeqCst);
@@ -1690,11 +1996,15 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             "content": content,
             "tool_calls": tool_calls,
         }));
+        struct PreparedCall {
+            tc_id: String,
+            name: String,
+            targs: Value,
+            parse_err: Option<String>,
+            pre_ok: bool,
+        }
+        let mut prepared: Vec<PreparedCall> = Vec::new();
         for (idx, tc) in tool_calls.iter().enumerate() {
-            if state.inner.stop.load(Ordering::SeqCst) {
-                emit(app.as_ref(), json!({"type": "stopped"}));
-                break 'outer;
-            }
             let fn_obj = tc.get("function").cloned().unwrap_or_else(|| json!({}));
             let name = fn_obj.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
             let tc_id = tc
@@ -1716,57 +2026,101 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 _ => {}
             }
             emit(app.as_ref(), json!({"type": "tool_start", "id": tc_id, "name": name, "args": targs}));
-
-            let result: String;
-            let mut ok = false;
-            let started = Instant::now();
-            if let Some(err) = parse_err {
-                result = err;
-            } else {
-                let path_before = if name == "write_file" || name == "replace_in_file" {
-                    let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("");
-                    resolve_in_root(&root, p)
-                        .ok()
-                        .and_then(|f| if f.is_file() { fs::read_to_string(f).ok() } else { None })
+            prepared.push(PreparedCall { tc_id, name, targs, parse_err, pre_ok: false });
+        }
+        // Hoi nguoi dung truoc cho tung lenh shell can duyet (theo thu tu).
+        if !auto_approve {
+            for p in prepared.iter_mut() {
+                if p.parse_err.is_some() || (p.name != "run_command" && p.name != "start_background_command") {
+                    continue;
+                }
+                if state.inner.stop.load(Ordering::SeqCst) {
+                    break;
+                }
+                let cmd = p.targs.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                if confirm_command(app.as_ref(), &state, &cmd) {
+                    p.pre_ok = true;
                 } else {
-                    None
-                };
-                result = execute_tool(app.as_ref(), &state, &root, &name, &targs, auto_approve);
-                ok = !result.starts_with("LỖI:") && !result.contains("Người dùng đã từ chối");
-                if ok && (name == "write_file" || name == "replace_in_file") {
-                    let path = targs.get("path").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                    if !path.is_empty() {
-                        let after = resolve_in_root(&root, &path)
-                            .ok()
-                            .and_then(|f| fs::read_to_string(f).ok())
-                            .unwrap_or_default();
-                        let before = path_before.unwrap_or_default();
-                        let (added, removed) = diff_stats(&before, &after);
-                        emit(
-                            app.as_ref(),
-                            json!({"type": "file_changed", "path": path, "action": name, "added": added, "removed": removed}),
-                        );
-                    }
+                    p.parse_err = Some("Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".to_string());
                 }
             }
+        }
+        if state.inner.stop.load(Ordering::SeqCst) {
+            emit(app.as_ref(), json!({"type": "stopped"}));
+            break 'outer;
+        }
+        let mut results: Vec<Option<(String, bool, f64)>> = vec![None; prepared.len()];
+        if prepared.len() == 1 {
+            let p = &prepared[0];
+            let started = Instant::now();
+            let (result, ok) = match &p.parse_err {
+                Some(err) => (err.clone(), false),
+                None => exec_tool_effect(app.as_ref(), &state, &root, &p.name, &p.targs, auto_approve || p.pre_ok),
+            };
             let duration = started.elapsed().as_secs_f64();
             emit(
                 app.as_ref(),
                 json!({
                     "type": "tool_end",
-                    "id": tc_id,
-                    "name": name,
-                    "args": targs,
+                    "id": p.tc_id,
+                    "name": p.name,
+                    "args": p.targs,
                     "result": result,
                     "ok": ok,
                     "duration": duration
                 }),
             );
+            results[0] = Some((result, ok, duration));
+        } else if !prepared.is_empty() {
+            let mut handles = Vec::new();
+            for p in prepared.iter() {
+                let app_c = app.clone();
+                let state_c = state.clone();
+                let root_c = root.clone();
+                let name = p.name.clone();
+                let targs = p.targs.clone();
+                let tc_id = p.tc_id.clone();
+                let parse_err = p.parse_err.clone();
+                let allow = auto_approve || p.pre_ok;
+                handles.push(thread::spawn(move || {
+                    let started = Instant::now();
+                    let (result, ok) = match parse_err {
+                        Some(err) => (err, false),
+                        None => exec_tool_effect(app_c.as_ref(), &state_c, &root_c, &name, &targs, allow),
+                    };
+                    let duration = started.elapsed().as_secs_f64();
+                    emit(
+                        app_c.as_ref(),
+                        json!({
+                            "type": "tool_end",
+                            "id": tc_id,
+                            "name": name,
+                            "args": targs,
+                            "result": result,
+                            "ok": ok,
+                            "duration": duration
+                        }),
+                    );
+                    (result, ok, duration)
+                }));
+            }
+            for (i, h) in handles.into_iter().enumerate() {
+                results[i] = Some(h.join().unwrap_or_else(|_| {
+                    ("LỖI: công cụ bị lỗi khi chạy song song.".to_string(), false, 0.0)
+                }));
+            }
+        }
+        for (p, r) in prepared.iter().zip(results.into_iter()) {
+            let (result, _ok, _dur) = r.unwrap_or_else(|| ("LỖI: không có kết quả.".to_string(), false, 0.0));
             messages.push(json!({
                 "role": "tool",
-                "tool_call_id": tc_id,
+                "tool_call_id": p.tc_id,
                 "content": result
             }));
+        }
+        if state.inner.stop.load(Ordering::SeqCst) {
+            emit(app.as_ref(), json!({"type": "stopped"}));
+            break 'outer;
         }
     }
 
@@ -2314,6 +2668,8 @@ pub fn run() {
     };
     let setup_state = state.clone();
     let start_in_tray = std::env::args().any(|a| a == "--tray");
+    // Don log lenh nen cua lan chay truoc.
+    let _ = fs::remove_dir_all(std::env::temp_dir().join("dyllo-bg"));
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {

@@ -215,7 +215,9 @@ function toolLabel(name) {
     list_dir: 'Xem thư mục', read_file: 'Đọc tệp', write_file: 'Ghi tệp', replace_in_file: 'Sửa tệp',
     run_command: 'Chạy lệnh', web_search: 'Tìm web', fetch_url: 'Đọc trang web',
     browser_preview: 'Xem thử trang web', browser_open: 'Mở trình duyệt', use_skill: 'Dùng kỹ năng',
-    spawn_subagent: 'Agent con'
+    spawn_subagent: 'Agent con',
+    start_background_command: 'Chạy nền', read_background_output: 'Đọc output nền',
+    list_background_commands: 'Lệnh nền', stop_background_command: 'Dừng lệnh nền'
   };
   if (m[name]) return m[name];
   if (name.indexOf('mcp__') === 0) return 'MCP: ' + name.slice(5).replace(/__/g, ' / ');
@@ -223,7 +225,8 @@ function toolLabel(name) {
 }
 function toolArg(name, args) {
   args = args || {};
-  if (name === 'run_command') return args.command || '';
+  if (name === 'run_command' || name === 'start_background_command') return args.command || '';
+  if (name === 'read_background_output' || name === 'stop_background_command') return args.id || '';
   if (name === 'web_search') return args.query || '';
   if (name === 'fetch_url' || name === 'browser_preview' || name === 'browser_open') return args.url || '';
   if (name === 'spawn_subagent') return args.task || '';

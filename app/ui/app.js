@@ -47,7 +47,11 @@ const TOOL_META = {
   browser_preview: { label: 'Xem thử trang web', cls: 'i-blue', icon: SVG.globe },
   browser_open: { label: 'Mở trình duyệt', cls: 'i-blue', icon: SVG.globe },
   use_skill: { label: 'Dùng kỹ năng', cls: 'i-purple', icon: SVG.sparkle },
-  spawn_subagent: { label: 'Agent con', cls: 'i-green', icon: SVG.sparkle }
+  spawn_subagent: { label: 'Agent con', cls: 'i-green', icon: SVG.sparkle },
+  start_background_command: { label: 'Chạy nền', cls: 'i-cyan', icon: SVG.run },
+  read_background_output: { label: 'Đọc output nền', cls: 'i-cyan', icon: SVG.fileText },
+  list_background_commands: { label: 'Lệnh nền', cls: 'i-blue', icon: SVG.list },
+  stop_background_command: { label: 'Dừng lệnh nền', cls: 'i-amber', icon: SVG.run }
 };
 function toolMeta(name) {
   if (TOOL_META[name]) return TOOL_META[name];
@@ -366,7 +370,9 @@ function renderSidebar() {
 
 function argSummary(name, args) {
   args = args || {};
-  if (name === 'run_command') return String(args.command || '');
+  if (name === 'run_command' || name === 'start_background_command') return String(args.command || '');
+  if (name === 'read_background_output') return String(args.id || '') + (args.wait_seconds ? ' · chờ ' + args.wait_seconds + 's' : '');
+  if (name === 'stop_background_command') return String(args.id || '');
   if (name === 'list_dir') return String(args.path || '.');
   if (name === 'read_file') {
     const a = args.start_line ? ':' + args.start_line : '';
@@ -411,7 +417,7 @@ function renderSteps(ex, ei) {
         '<span class="chev">' + SVG.chev + '</span>' +
         '</button>' +
         '<div class="card-body">';
-      if (st.name === 'run_command') {
+      if (st.name === 'run_command' || st.name === 'start_background_command') {
         html += '<div class="tool-section-label">LỆNH</div><pre class="tool-pre">' + esc(String((st.args || {}).command || '')) + '</pre>';
       } else {
         html += '<div class="tool-section-label">THAM SỐ</div><pre class="tool-pre">' + esc(JSON.stringify(st.args || {}, null, 2)) + '</pre>';

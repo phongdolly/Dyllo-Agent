@@ -161,6 +161,8 @@ pub fn open_local_ui(app: &AppHandle) {
 }
 
 pub fn shutdown() {
+    // Tat app: dung het lenh nen.
+    crate::stop_all_background();
     // Tat app khong phai la tat truy cap tu xa: giu nguyen tunnel_on de lan mo sau tu bat lai.
     stop_tunnel(false);
 }
