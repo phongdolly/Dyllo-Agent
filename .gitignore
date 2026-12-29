@@ -1,0 +1,14 @@
+# Không đưa key thật lên GitHub
+config.json
+.env
+*.key
+
+# Python
+__pycache__/
+*.pyc
+
+# Hệ điều hành / editor
+.DS_Store
+Thumbs.db
+.vscode/
+.idea/
