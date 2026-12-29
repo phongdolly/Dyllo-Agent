@@ -712,3 +712,49 @@ svg.gear { stroke-width: 1.8; }
   #chat-scroll { padding: 20px 18px 10px; }
   #composer-wrap { padding: 6px 18px 12px; }
 }
+
+.usage-cost { font-size: 11px; color: var(--text-2); margin-top: 2px; }
+.modal-icon.blue { background: rgba(62,139,255,.14); color: #7fb3ff; }
+.ask-question { font-size: 13.5px; color: var(--text); line-height: 1.55; white-space: pre-wrap; }
+.ask-options { display: flex; flex-direction: column; gap: 7px; }
+.ask-opt { text-align: left; padding: 10px 12px; border-radius: 10px; border: 1px solid var(--line-2); background: rgba(255,255,255,.04); color: var(--text); font-size: 13px; cursor: pointer; }
+.ask-opt:hover { background: rgba(62,139,255,.14); border-color: rgba(62,139,255,.5); }
+.ask-custom { display: flex; gap: 8px; }
+.ask-custom input { flex: 1; min-width: 0; background: #080e1a; border: 1px solid var(--line-2); border-radius: 10px; padding: 8px 11px; font-size: 12.5px; }
+.ask-custom input:focus { border-color: rgba(62,139,255,.65); outline: none; }
+.plan-card { margin: 4px 0 14px; padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; background: rgba(62,139,255,.06); }
+.plan-head { display: flex; align-items: center; justify-content: space-between; margin-bottom: 6px; }
+.plan-title { font-size: 10.5px; font-weight: 700; letter-spacing: 1px; color: var(--text-3); text-transform: uppercase; }
+.plan-count { font-size: 11px; color: var(--text-3); }
+.plan-list { display: flex; flex-direction: column; gap: 4px; }
+.plan-item { display: flex; align-items: flex-start; gap: 8px; font-size: 12.5px; color: var(--text-2); }
+.plan-ic { width: 15px; height: 15px; flex: none; display: inline-flex; align-items: center; justify-content: center; margin-top: 1px; }
+.plan-ic svg { width: 13px; height: 13px; }
+.plan-item.done { color: var(--text-3); }
+.plan-item.done .plan-text { text-decoration: line-through; }
+.plan-item.done .plan-ic { color: var(--green); }
+.plan-item.in_progress { color: var(--text); font-weight: 600; }
+.plan-dot { width: 8px; height: 8px; border-radius: 50%; background: var(--accent-2); box-shadow: 0 0 8px rgba(62,139,255,.8); display: inline-block; }
+.plan-item.pending .plan-ic::before { content: ""; width: 7px; height: 7px; border-radius: 50%; border: 1.5px solid var(--text-3); }
+.preview-image { flex: 1; display: flex; align-items: flex-start; justify-content: center; overflow: auto; padding: 6px; border: 1px solid var(--line); border-radius: 11px; background: #070d18; }
+.preview-image img { max-width: 100%; height: auto; border-radius: 8px; display: block; }
+.web-preview { display: flex; flex-direction: column; height: 100%; gap: 8px; }
+.web-bar { display: flex; gap: 6px; align-items: center; padding: 4px 2px 0; }
+.web-bar input { flex: 1; min-width: 0; background: #080e1a; border: 1px solid var(--line-2); border-radius: 9px; padding: 7px 9px; font-size: 12px; }
+.web-bar input:focus { border-color: rgba(62,139,255,.65); outline: none; }
+.web-frame { flex: 1; width: 100%; min-height: 320px; border: 1px solid var(--line); border-radius: 11px; background: #fff; }
+.mcp-list { display: flex; flex-direction: column; gap: 6px; }
+.mcp-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.025); }
+.mcp-row input[type="checkbox"] { width: 15px; height: 15px; accent-color: #3e8bff; cursor: pointer; flex: none; }
+.mcp-info { flex: 1; min-width: 0; }
+.mcp-name { font-size: 12.5px; font-weight: 600; color: var(--text); display: flex; align-items: center; gap: 6px; }
+.mcp-off-tag { font-size: 10px; color: var(--text-3); font-weight: 500; }
+.mcp-cmd { font-size: 10.5px; color: var(--text-3); font-family: var(--mono); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.mcp-row.off .mcp-name, .mcp-row.off .mcp-cmd { opacity: .55; }
+.mcp-empty { font-size: 11.5px; color: var(--text-3); }
+.mcp-form { display: flex; flex-direction: column; gap: 6px; }
+.mcp-form input, .mcp-form textarea { width: 100%; background: #080e1a; border: 1px solid var(--line-2); border-radius: 9px; padding: 7px 9px; font-size: 12px; font-family: inherit; color: var(--text); resize: vertical; }
+.mcp-form input:focus, .mcp-form textarea:focus { border-color: rgba(62,139,255,.65); outline: none; }
+.mcp-hint { font-size: 11px; color: var(--text-3); align-self: center; }
+.mcp-msg { font-size: 11px; color: var(--text-3); align-self: center; }
+.mcp-row .mini-btn.danger { color: #fca5a5; }

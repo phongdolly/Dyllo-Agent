@@ -1,10 +1,10 @@
 // Dyllo Agent - loi agent, cong cu va goi API (Rust).
-#![recursion_limit = "512"]
+#![recursion_limit = "1024"]
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::fs;
-use std::io::Read;
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
@@ -19,7 +19,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.15.0";
+const VERSION: &str = "1.16.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -61,6 +61,8 @@ struct Config {
     tunnel_on: bool,
     #[serde(default)]
     autostart: bool,
+    #[serde(default)]
+    max_chat_tokens: u64,
 }
 
 fn default_true() -> bool {
@@ -114,6 +116,7 @@ impl Default for Config {
             web_token: String::new(),
             tunnel_on: false,
             autostart: false,
+            max_chat_tokens: 0,
         }
     }
 }
@@ -177,6 +180,9 @@ fn load_config() -> Config {
             if let Some(v) = data.get("autostart").and_then(|v| v.as_bool()) {
                 cfg.autostart = v;
             }
+            if let Some(v) = data.get("max_chat_tokens").and_then(|v| v.as_u64()) {
+                cfg.max_chat_tokens = v;
+            }
         }
     }
     if cfg.web_token.is_empty() {
@@ -215,6 +221,7 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         "web_token": cfg.web_token.trim(),
         "tunnel_on": cfg.tunnel_on,
         "autostart": cfg.autostart,
+        "max_chat_tokens": cfg.max_chat_tokens,
     });
     let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     fs::write(config_path(), text + "\n").map_err(|e| format!("Không ghi được config.json: {e}"))
@@ -251,6 +258,7 @@ struct Inner {
     stop: AtomicBool,
     running: AtomicBool,
     confirm_tx: Mutex<Option<mpsc::Sender<bool>>>,
+    ask_tx: Mutex<Option<mpsc::Sender<String>>>,
     child_pid: Mutex<Option<u32>>,
     chats: Mutex<Vec<Value>>,
     changes: Mutex<Vec<FileChange>>,
@@ -766,6 +774,44 @@ fn fetch_models_impl(cfg: &Config) -> Result<Vec<String>, String> {
     Ok(ids)
 }
 
+// Gia model (USD / 1 trieu token) lay tu /models cua may chu API, nho trong bo nho.
+static PRICE_CACHE: OnceLock<Mutex<std::collections::HashMap<String, (f64, f64)>>> = OnceLock::new();
+
+fn price_cache() -> &'static Mutex<std::collections::HashMap<String, (f64, f64)>> {
+    PRICE_CACHE.get_or_init(|| Mutex::new(std::collections::HashMap::new()))
+}
+
+fn model_price(cfg: &Config, model: &str) -> Option<(f64, f64)> {
+    let key = model.trim();
+    if key.is_empty() || key == "auto" {
+        return None;
+    }
+    if let Some(v) = price_cache().lock().unwrap().get(key) {
+        return Some(*v);
+    }
+    let resp = api_request(cfg, "GET", "/models", None, 20).ok()?;
+    let arr = resp.get("data").and_then(|v| v.as_array())?;
+    let mut out = None;
+    let mut cache = price_cache().lock().unwrap();
+    for m in arr {
+        let id = m.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let p = match m.get("pricing") {
+            Some(p) => p,
+            None => continue,
+        };
+        let pin = p.get("input_per_1m_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        let pout = p.get("output_per_1m_usd").and_then(|v| v.as_f64()).unwrap_or(0.0);
+        if id.is_empty() || (pin <= 0.0 && pout <= 0.0) {
+            continue;
+        }
+        cache.insert(id.to_string(), (pin, pout));
+        if id.eq_ignore_ascii_case(key) {
+            out = Some((pin, pout));
+        }
+    }
+    out
+}
+
 // ---------------------------------------------------------------------------
 // Cong cu
 // ---------------------------------------------------------------------------
@@ -1126,7 +1172,7 @@ fn tools(_root: &Path) -> Value {
             "type": "function",
             "function": {
                 "name": "start_background_command",
-                "description": "Start a long-running shell command in the background (dev server, watcher, big build). Returns an id like bg1 to read its output and stop it later. Do not use run_command for servers that never exit.",
+                "description": "Start a long-running shell command in the background (dev server, watcher, big build, interactive script). Returns an id like bg1 to read its output, send input and stop it later. Do not use run_command for servers that never exit.",
                 "parameters": {
                     "type": "object",
                     "properties": {
@@ -1170,6 +1216,93 @@ fn tools(_root: &Path) -> Value {
                         "id": {"type": "string", "description": "Background command id, for example bg1."}
                     },
                     "required": ["id"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "send_background_input",
+                "description": "Send one line of text to the stdin of a running background command (for prompts, REPLs or interactive scripts). A newline is added.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Background command id, for example bg1."},
+                        "input": {"type": "string", "description": "Text to send. Enter is added automatically."}
+                    },
+                    "required": ["id", "input"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "ask_user",
+                "description": "Ask the user a question with 2-6 clear choices when you need a decision or missing information. Waits until the user picks one option or types their own answer. Do not use for trivial choices.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "question": {"type": "string", "description": "Short question in the user's language."},
+                        "options": {"type": "array", "items": {"type": "string"}, "description": "2 to 6 short answer choices."}
+                    },
+                    "required": ["question", "options"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "update_plan",
+                "description": "Create or update the task plan shown to the user. For multi-step work, send the full list of steps and call again whenever a step starts or finishes.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "items": {
+                            "type": "array",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": {"type": "string", "description": "Short step description."},
+                                    "status": {"type": "string", "enum": ["pending", "in_progress", "done"], "description": "Step state. Default pending."}
+                                },
+                                "required": ["title"]
+                            },
+                            "description": "Full ordered list of steps (max 20)."
+                        }
+                    },
+                    "required": ["items"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_chats",
+                "description": "Search all saved chat conversations by words in titles, user messages and assistant answers. Returns matching chats with short text snippets.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Words to find (not case sensitive)."},
+                        "limit": {"type": "integer", "description": "Maximum matches. Default 20, max 50."}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "create_image",
+                "description": "Generate a new image from a text prompt and save it as a .jpg file in the working directory. Uses a free image service because the chat API has no image endpoint. Write a detailed English prompt.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "File path relative to the working directory, ending in .jpg (for example images/logo.jpg)."},
+                        "prompt": {"type": "string", "description": "Detailed description of the image to generate."},
+                        "width": {"type": "integer", "description": "Optional width in pixels, 256 to 1536. Default 1024."},
+                        "height": {"type": "integer", "description": "Optional height in pixels, 256 to 1536. Default 1024."}
+                    },
+                    "required": ["path", "prompt"]
                 }
             }
         }
@@ -1544,7 +1677,7 @@ fn project_instructions(root: &Path) -> Option<(String, String)> {
 fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
     let mut p = format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Use search_code to find text in the project and find_files to find files by name pattern before reading many files one by one.\n- Use move_path to rename or move a file and delete_path to delete a file. delete_path always asks the user; if the user refuses, do not try another way to delete it.\n- Attached PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files have their text extracted and included in the message; if extraction fails, tell the user what to do.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id. If a background program waits for input (prompt, REPL), send a line with send_background_input(id, input).\n- When requirements are unclear or you need the user to choose, call ask_user with 2-6 short clear options instead of guessing. Do not ask trivial questions.\n- For multi-step work, call update_plan early with a short task list and keep it updated with update_plan as steps start or finish (pending, in_progress, done).\n- To find something in earlier chats, use search_chats with keywords; call read_chat with a chat id when you need more.\n- To make a picture, use create_image with a detailed English prompt and a .jpg path. It uses a free image service (meoai.top has no image API); tell the user the image is AI-generated by that free service.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Use search_code to find text in the project and find_files to find files by name pattern before reading many files one by one.\n- Use move_path to rename or move a file and delete_path to delete a file. delete_path always asks the user; if the user refuses, do not try another way to delete it.\n- Attached PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files have their text extracted and included in the message; if extraction fails, tell the user what to do.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
     );
@@ -1871,6 +2004,30 @@ fn confirm_command(app: Option<&AppHandle>, state: &AppState, command: &str) -> 
     decision == Some(true)
 }
 
+// Hoi nguoi dung chon mot dap an (co the nhap cau tra loi khac). Tra ve None neu bo qua.
+fn ask_user(app: Option<&AppHandle>, state: &AppState, question: &str, options: &[String]) -> Option<String> {
+    let (tx, rx) = mpsc::channel::<String>();
+    *state.inner.ask_tx.lock().unwrap() = Some(tx);
+    emit(app, json!({"type": "ask_request", "question": question, "options": options}));
+    let mut answer: Option<String> = None;
+    let deadline = Instant::now() + Duration::from_secs(900);
+    while Instant::now() < deadline {
+        if state.inner.stop.load(Ordering::SeqCst) {
+            break;
+        }
+        match rx.recv_timeout(Duration::from_millis(120)) {
+            Ok(v) => {
+                answer = Some(v);
+                break;
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => continue,
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    *state.inner.ask_tx.lock().unwrap() = None;
+    answer.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
 // ---------------------------------------------------------------------------
 // Lenh nen chay dai han (id bg1, bg2, ...)
 // ---------------------------------------------------------------------------
@@ -1936,7 +2093,7 @@ fn bg_start(app: Option<&AppHandle>, state: &AppState, root: &Path, command: &st
     };
     let mut cmd = shell_command(command);
     cmd.current_dir(root)
-        .stdin(Stdio::null())
+        .stdin(Stdio::piped())
         .stdout(Stdio::from(file))
         .stderr(Stdio::from(errf));
     #[cfg(windows)]
@@ -2059,6 +2216,35 @@ fn bg_stop(id: &str) -> String {
     let _ = p.child.wait();
     p.exit = Some(p.child.try_wait().ok().flatten().and_then(|s| s.code()).unwrap_or(-1));
     format!("[mã {id}] Đã dừng lệnh nền (pid {}).", p.pid)
+}
+
+fn bg_send_input(id: &str, input: &str) -> String {
+    let id = id.trim();
+    if id.is_empty() {
+        return "LỖI: thiếu id".into();
+    }
+    let mut list = bg_procs().lock().unwrap();
+    let p = match list.iter_mut().find(|p| p.id == id) {
+        Some(p) => p,
+        None => return format!("LỖI: không có lệnh nền mã {id}. Dùng list_background_commands để xem các mã đang có."),
+    };
+    bg_refresh(p);
+    if p.exit.is_some() {
+        return format!("LỖI: lệnh nền {id} đã dừng, không gửi được input.");
+    }
+    let data = if input.ends_with('\n') {
+        input.to_string()
+    } else {
+        format!("{input}\n")
+    };
+    let stdin = match p.child.stdin.as_mut() {
+        Some(s) => s,
+        None => return format!("LỖI: lệnh nền {id} không nhận input (stdin đã đóng)."),
+    };
+    match stdin.write_all(data.as_bytes()).and_then(|_| stdin.flush()) {
+        Ok(_) => format!("[mã {id}] Đã gửi input ({} ký tự). Dùng read_background_output để xem phản hồi.", data.chars().count()),
+        Err(e) => format!("LỖI: không gửi được input cho lệnh nền {id}: {e}"),
+    }
 }
 
 // Tat app: dung het tien trinh nen.
@@ -2877,8 +3063,104 @@ fn tool_read_chat(state: &AppState, id: &str, limit: i64) -> String {
     out
 }
 
+fn chat_search_hay(c: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(t) = c.get("title").and_then(|v| v.as_str()) {
+        if !t.trim().is_empty() {
+            parts.push(t.trim().to_string());
+        }
+    }
+    let mut seen_text = false;
+    if let Some(exs) = c.get("exchanges").and_then(|v| v.as_array()) {
+        for ex in exs {
+            if let Some(u) = ex.get("user").and_then(|v| v.as_str()) {
+                if !u.trim().is_empty() {
+                    parts.push(u.trim().to_string());
+                }
+            }
+            if let Some(steps) = ex.get("steps").and_then(|v| v.as_array()) {
+                for st in steps {
+                    if st.get("type").and_then(|v| v.as_str()) == Some("text") {
+                        if let Some(t) = st.get("text").and_then(|v| v.as_str()) {
+                            if !t.trim().is_empty() {
+                                parts.push(t.trim().to_string());
+                                seen_text = true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    if !seen_text {
+        if let Some(msgs) = c.get("apiMessages").and_then(|v| v.as_array()) {
+            for m in msgs {
+                let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+                if role != "user" && role != "assistant" {
+                    continue;
+                }
+                if let Some(t) = m.get("content").and_then(|v| v.as_str()) {
+                    if !t.trim().is_empty() {
+                        parts.push(t.trim().to_string());
+                    }
+                }
+            }
+        }
+    }
+    parts.join("\n")
+}
+
+fn tool_search_chats(state: &AppState, query: &str, limit: i64) -> String {
+    let q = query.trim();
+    if q.is_empty() {
+        return "LỖI: thiếu query".into();
+    }
+    let ql = q.to_lowercase();
+    let max_results = limit.clamp(1, 50) as usize;
+    let chats = state.inner.chats.lock().unwrap().clone();
+    let mut lines: Vec<String> = Vec::new();
+    let mut chats_hit = 0usize;
+    for c in chats.iter() {
+        let hay = chat_search_hay(c);
+        let hl = hay.to_lowercase();
+        let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let title = c.get("title").and_then(|v| v.as_str()).unwrap_or("(không tiêu đề)");
+        let mut pos = 0usize;
+        let mut hits = 0usize;
+        while let Some(idx) = hl[pos..].find(&ql) {
+            let at = pos + idx;
+            let end = at + ql.len();
+            let before: String = hay.get(..at).unwrap_or("").chars().rev().take(70).collect::<Vec<_>>().into_iter().rev().collect();
+            let matched = hay.get(at..end).unwrap_or(q);
+            let after: String = hay.get(end..).unwrap_or("").chars().take(130).collect();
+            let snippet = format!("{before}{matched}{after}").split_whitespace().collect::<Vec<_>>().join(" ");
+            lines.push(format!("- [{}] {}: “...{}...”", id, title, snippet));
+            hits += 1;
+            if lines.len() >= max_results || hits >= 3 {
+                break;
+            }
+            pos = end;
+        }
+        if hits > 0 {
+            chats_hit += 1;
+        }
+        if lines.len() >= max_results {
+            break;
+        }
+    }
+    if lines.is_empty() {
+        return format!("Không tìm thấy \"{}\" trong {} cuộc trò chuyện đã lưu.", q, chats.len());
+    }
+    format!(
+        "Tìm thấy {} kết quả trong {} cuộc trò chuyện:\n{}\nDùng read_chat với id để đọc thêm.",
+        lines.len(),
+        chats_hit,
+        lines.join("\n")
+    )
+}
+
 // ---------------------------------------------------------------------------
-// Tao tai lieu Word/Excel/PDF/slide
+// Tao tai lieu Word/Excel/PDF/slide va anh
 // ---------------------------------------------------------------------------
 
 fn artifact_sidecar(full: &Path) -> PathBuf {
@@ -2929,12 +3211,86 @@ fn tool_create_artifact(app: Option<&AppHandle>, root: &Path, name: &str, args: 
     }
 }
 
+fn tool_create_image(app: Option<&AppHandle>, root: &Path, args: &Value) -> String {
+    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if prompt.is_empty() {
+        return "LỖI: thiếu prompt".into();
+    }
+    let full = match artifact_full_path(root, "create_image", args) {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    let w = args.get("width").and_then(|v| v.as_u64()).unwrap_or(1024).clamp(256, 1536);
+    let h = args.get("height").and_then(|v| v.as_u64()).unwrap_or(1024).clamp(256, 1536);
+    let seed = now_millis() % 1_000_000;
+    let url = format!(
+        "https://image.pollinations.ai/prompt/{}?width={}&height={}&nologo=true&seed={}",
+        net::url_encode(&prompt),
+        w,
+        h,
+        seed
+    );
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(30))
+        .timeout(Duration::from_secs(180))
+        .build();
+    let resp = match agent.get(&url).set("User-Agent", &format!("Dyllo-Agent/{VERSION}")).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, _)) => {
+            return format!("LỖI: dịch vụ tạo ảnh miễn phí trả về HTTP {code}. Thử lại sau hoặc đổi câu lệnh.")
+        }
+        Err(e) => return format!("LỖI: không kết nối được dịch vụ tạo ảnh miễn phí (Pollinations): {e}"),
+    };
+    let ctype = resp.header("content-type").unwrap_or("").to_lowercase();
+    let mut bytes: Vec<u8> = Vec::new();
+    if let Err(e) = resp.into_reader().read_to_end(&mut bytes) {
+        return format!("LỖI: không tải được ảnh: {e}");
+    }
+    if bytes.len() < 500 || !ctype.starts_with("image/") {
+        return format!("LỖI: dịch vụ tạo ảnh không trả về ảnh hợp lệ (content-type: {ctype}).");
+    }
+    let is_jpeg = bytes.starts_with(&[0xFF, 0xD8]);
+    let is_png = bytes.starts_with(&[0x89, 0x50, 0x4E, 0x47]);
+    let path_low = full.to_string_lossy().to_lowercase();
+    if is_png {
+        if !path_low.ends_with(".png") {
+            return "LỖI: dịch vụ trả ảnh PNG nhưng đường dẫn không phải .png.".into();
+        }
+    } else if is_jpeg {
+        if !path_low.ends_with(".jpg") && !path_low.ends_with(".jpeg") {
+            return "LỖI: dịch vụ trả ảnh JPEG, dùng đường dẫn .jpg.".into();
+        }
+    }
+    if let Some(parent) = full.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    if let Err(e) = fs::write(&full, &bytes) {
+        return format!("LỖI: không lưu được ảnh: {e}");
+    }
+    let rel = full
+        .strip_prefix(root)
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| full.to_string_lossy().to_string());
+    let kind = if is_jpeg { "jpg" } else if is_png { "png" } else { "jpg" };
+    emit(
+        app,
+        json!({"type": "artifact", "path": rel, "kind": kind, "size": bytes.len()}),
+    );
+    format!(
+        "Đã tạo ảnh tại {rel} ({} bytes, {}x{}). Nguồn: dịch vụ miễn phí Pollinations (meoai.top không có API tạo ảnh). Câu lệnh: {prompt}",
+        bytes.len(),
+        w,
+        h
+    )
+}
+
 fn artifact_full_path(root: &Path, name: &str, args: &Value) -> Result<PathBuf, String> {
     let want_ext = match name {
         "create_document" => "docx",
         "create_spreadsheet" => "xlsx",
         "create_pdf" => "pdf",
         "create_slides" => "pptx",
+        "create_image" => "jpg",
         _ => return Err("LỖI: công cụ không hỗ trợ".into()),
     };
     let mut path = args
@@ -2947,9 +3303,16 @@ fn artifact_full_path(root: &Path, name: &str, args: &Value) -> Result<PathBuf, 
         return Err("LỖI: thiếu path".into());
     }
     let low = path.to_lowercase();
-    if !low.ends_with(&format!(".{want_ext}")) {
+    let ext_ok = if want_ext == "jpg" {
+        low.ends_with(".jpg") || low.ends_with(".jpeg")
+    } else {
+        low.ends_with(&format!(".{want_ext}"))
+    };
+    if !ext_ok {
         if Path::new(&path).extension().is_none() {
             path = format!("{path}.{want_ext}");
+        } else if want_ext == "jpg" {
+            return Err("LỖI: đường dẫn ảnh phải kết thúc bằng .jpg".into());
         } else {
             return Err(format!("LỖI: đường dẫn phải kết thúc bằng .{want_ext}"));
         }
@@ -3458,13 +3821,83 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         ),
         "list_background_commands" => bg_list(),
         "stop_background_command" => bg_stop(&s("id")),
+        "send_background_input" => bg_send_input(&s("id"), &s("input")),
+        "ask_user" => {
+            let question = s("question");
+            let options: Vec<String> = args
+                .get("options")
+                .and_then(|v| v.as_array())
+                .map(|a| a.iter().filter_map(|x| x.as_str()).map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect())
+                .unwrap_or_default();
+            if question.trim().is_empty() {
+                "LỖI: thiếu question".into()
+            } else if options.len() < 2 {
+                "LỖI: cần ít nhất 2 lựa chọn trong options".into()
+            } else {
+                match ask_user(app, state, question.trim(), &options) {
+                    Some(a) => format!("Người dùng đã chọn: {a}"),
+                    None => "Người dùng không trả lời (hoặc đã bỏ qua). Hãy tiếp tục với giả định hợp lý và nói rõ giả định đó.".into(),
+                }
+            }
+        }
+        "update_plan" => {
+            let mut out: Vec<Value> = Vec::new();
+            if let Some(arr) = args.get("items").and_then(|v| v.as_array()) {
+                for it in arr.iter().take(20) {
+                    let (title, status) = match it {
+                        Value::String(t) => (t.trim().to_string(), "pending".to_string()),
+                        Value::Object(_) => {
+                            let title = it
+                                .get("title")
+                                .or_else(|| it.get("step"))
+                                .or_else(|| it.get("text"))
+                                .and_then(|v| v.as_str())
+                                .unwrap_or("")
+                                .trim()
+                                .to_string();
+                            let raw = it.get("status").and_then(|v| v.as_str()).unwrap_or("pending").to_lowercase();
+                            let status = match raw.as_str() {
+                                "done" | "completed" | "complete" => "done",
+                                "in_progress" | "doing" | "active" => "in_progress",
+                                _ => "pending",
+                            };
+                            (title, status.to_string())
+                        }
+                        _ => continue,
+                    };
+                    if !title.is_empty() {
+                        out.push(json!({"title": title, "status": status}));
+                    }
+                }
+            }
+            if out.is_empty() {
+                "LỖI: thiếu items (danh sách việc cần làm)".into()
+            } else {
+                let count = out.len();
+                emit(app, json!({"type": "plan", "items": out}));
+                format!("Đã cập nhật kế hoạch ({count} việc). Kế hoạch hiện ở đầu khung chat.")
+            }
+        }
+        "search_chats" => tool_search_chats(
+            state,
+            &s("query"),
+            args.get("limit").and_then(|v| v.as_i64()).unwrap_or(20),
+        ),
+        "create_image" => tool_create_image(app, root, args),
         "web_search" => net::web_search(&s("query")),
         "fetch_url" => net::fetch_url(&s("url")),
-        "browser_preview" => net::browser_preview(
-            &s("url"),
-            args.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32,
-            args.get("height").and_then(|v| v.as_u64()).unwrap_or(800) as u32,
-        ),
+        "browser_preview" => {
+            let url = s("url");
+            let res = net::browser_preview(
+                &url,
+                args.get("width").and_then(|v| v.as_u64()).unwrap_or(1280) as u32,
+                args.get("height").and_then(|v| v.as_u64()).unwrap_or(800) as u32,
+            );
+            if !url.trim().is_empty() {
+                emit(app, json!({"type": "web_preview", "url": url}));
+            }
+            res
+        }
         "browser_open" => net::browser_open(&s("url")),
         "use_skill" => tool_use_skill(root, &s("name")),
         "spawn_subagent" => run_subagent(app, state, &load_config(), root, &s("task"), auto_approve),
@@ -3482,7 +3915,12 @@ fn run_subagent(app: Option<&AppHandle>, state: &AppState, cfg: &Config, root: &
     let mut sub_tools = tools(root);
     if let Some(arr) = sub_tools.as_array_mut() {
         arr.retain(|t| {
-            t.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()) != Some("spawn_subagent")
+            let n = t
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(|n| n.as_str())
+                .unwrap_or("");
+            n != "spawn_subagent" && n != "ask_user" && n != "update_plan"
         });
     }
     let mut messages = vec![
@@ -3663,7 +4101,7 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
                 undo_targets.push((dst, false, None));
             }
         }
-        "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" => {
+        "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" | "create_image" => {
             if let Ok(full) = artifact_full_path(root, name, targs) {
                 let (existed, before) = capture_file_before(&full);
                 if !existed || before.is_some() {
@@ -3795,6 +4233,10 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
 
     let mut tokens_in: u64 = 0;
     let mut tokens_out: u64 = 0;
+    let mut cost_usd: f64 = 0.0;
+    let mut model_used = cfg.model.clone();
+    let mut priced_model = String::new();
+    let mut price: Option<(f64, f64)> = None;
 
     let send_history = |app: Option<&AppHandle>, messages: &Vec<Value>| {
         let hist: Vec<Value> = messages
@@ -3835,6 +4277,9 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
         let resp = match result {
             Ok((r, chosen)) => {
                 if cfg.model == "auto" {
+                    if !chosen.trim().is_empty() {
+                        model_used = chosen.clone();
+                    }
                     emit(app.as_ref(), json!({"type": "route", "model": chosen, "auto": true}));
                 }
                 r
@@ -3846,9 +4291,23 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             }
         };
         let usage = resp.get("usage").cloned().unwrap_or_else(|| json!({}));
-        tokens_in += usage.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-        tokens_out += usage.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
-        emit(app.as_ref(), json!({"type": "usage", "tokens_in": tokens_in, "tokens_out": tokens_out}));
+        let d_in = usage.get("prompt_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        let d_out = usage.get("completion_tokens").and_then(|v| v.as_u64()).unwrap_or(0);
+        tokens_in += d_in;
+        tokens_out += d_out;
+        if model_used != priced_model {
+            priced_model = model_used.clone();
+            price = model_price(&cfg, &model_used);
+        }
+        let mut usage_ev = json!({"type": "usage", "tokens_in": tokens_in, "tokens_out": tokens_out});
+        if let Some((pin, pout)) = price {
+            cost_usd += d_in as f64 * pin / 1_000_000.0 + d_out as f64 * pout / 1_000_000.0;
+            let rounded = (cost_usd * 1e8).round() / 1e8;
+            usage_ev["cost_usd"] = json!(rounded);
+            usage_ev["price_in"] = json!(pin);
+            usage_ev["price_out"] = json!(pout);
+        }
+        emit(app.as_ref(), usage_ev);
 
         let choices = resp.get("choices").and_then(|v| v.as_array()).cloned().unwrap_or_default();
         if choices.is_empty() {
@@ -4164,11 +4623,12 @@ fn get_settings(state: State<'_, AppState>) -> Value {
         "web_enabled": cfg.web_enabled,
         "web_port": cfg.web_port,
         "autostart": autostart_enabled(),
+        "max_chat_tokens": cfg.max_chat_tokens,
     })
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, base_url: String, api_key: String, model: String, reasoning: Option<String>) -> Result<Value, String> {
+fn save_settings(state: State<'_, AppState>, base_url: String, api_key: String, model: String, reasoning: Option<String>, max_chat_tokens: Option<u64>) -> Result<Value, String> {
     let mut cfg = load_config();
     cfg.base_url = if base_url.trim().is_empty() { DEFAULT_BASE_URL.to_string() } else { base_url.trim().trim_end_matches('/').to_string() };
     cfg.api_key = api_key.trim().to_string();
@@ -4176,9 +4636,49 @@ fn save_settings(state: State<'_, AppState>, base_url: String, api_key: String, 
     if let Some(r) = reasoning {
         cfg.reasoning = clean_reasoning(&r);
     }
+    if let Some(m) = max_chat_tokens {
+        cfg.max_chat_tokens = m.min(1_000_000_000);
+    }
     cfg.root = current_root(&state).to_string_lossy().to_string();
     save_config(&cfg)?;
-    Ok(json!({"base_url": cfg.base_url, "api_key": cfg.api_key, "model": cfg.model, "reasoning": cfg.reasoning}))
+    Ok(json!({"base_url": cfg.base_url, "api_key": cfg.api_key, "model": cfg.model, "reasoning": cfg.reasoning, "max_chat_tokens": cfg.max_chat_tokens}))
+}
+
+#[tauri::command]
+fn get_mcp_servers() -> Value {
+    let raw = fs::read_to_string(mcp::config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok());
+    let servers = raw
+        .as_ref()
+        .and_then(|v| v.get("servers"))
+        .filter(|v| v.is_object())
+        .cloned()
+        .unwrap_or_else(|| json!({}));
+    json!({"servers": servers, "path": mcp::config_path().to_string_lossy()})
+}
+
+#[tauri::command]
+fn save_mcp_servers(servers: Value) -> Result<Value, String> {
+    if !servers.is_object() {
+        return Err("Danh sách server MCP không hợp lệ.".into());
+    }
+    let mut doc = fs::read_to_string(mcp::config_path())
+        .ok()
+        .and_then(|s| serde_json::from_str::<Value>(&s).ok())
+        .unwrap_or_else(|| json!({}));
+    if !doc.is_object() {
+        doc = json!({});
+    }
+    doc["servers"] = servers.clone();
+    if doc.get("_huong_dan").is_none() {
+        doc["_huong_dan"] = json!("Moi server MCP (stdio): command, args (mang), env (doi tuong), disabled (true/false).");
+    }
+    fs::create_dir_all(mcp::config_dir()).map_err(|e| format!("Không tạo được thư mục cấu hình: {e}"))?;
+    let text = serde_json::to_string_pretty(&doc).map_err(|e| e.to_string())?;
+    fs::write(mcp::config_path(), text + "\n").map_err(|e| format!("Không ghi được mcp.json: {e}"))?;
+    mcp::reset_all();
+    Ok(servers)
 }
 
 #[tauri::command]
@@ -4293,6 +4793,22 @@ fn read_text_file(state: State<'_, AppState>, path: String) -> Result<Value, Str
 }
 
 #[tauri::command]
+fn read_image_file(state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let root = current_root(&state);
+    let full = resolve_in_root(&root, &path)?;
+    if !full.is_file() {
+        return Err("Không tìm thấy tệp".into());
+    }
+    let mime = image_mime(&full).ok_or_else(|| "Tệp này không phải ảnh xem được.".to_string())?;
+    let size = fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+    if size > 25_000_000 {
+        return Err("Ảnh quá lớn để xem trước (tối đa 25 MB).".into());
+    }
+    let bytes = fs::read(&full).map_err(|e| format!("Không đọc được ảnh: {e}"))?;
+    Ok(json!({"data_url": format!("data:{mime};base64,{}", b64_encode(&bytes)), "size": size}))
+}
+
+#[tauri::command]
 fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, history: Vec<Value>, attachments: Vec<Value>, auto_approve: bool, chat_id: Option<String>) -> Result<(), String> {
     if state.inner.running.load(Ordering::SeqCst) {
         return Err("Dyllo Agent đang bận. Đợi xong hoặc bấm dừng trước.".into());
@@ -4327,6 +4843,14 @@ fn answer_confirm(state: State<'_, AppState>, ok: bool) {
     let sender = state.inner.confirm_tx.lock().unwrap().take();
     if let Some(tx) = sender {
         let _ = tx.send(ok);
+    }
+}
+
+#[tauri::command]
+fn answer_question(state: State<'_, AppState>, answer: String) {
+    let sender = state.inner.ask_tx.lock().unwrap().take();
+    if let Some(tx) = sender {
+        let _ = tx.send(answer);
     }
 }
 
@@ -4691,6 +5215,7 @@ pub fn run() {
             stop: AtomicBool::new(false),
             running: AtomicBool::new(false),
             confirm_tx: Mutex::new(None),
+            ask_tx: Mutex::new(None),
             child_pid: Mutex::new(None),
             chats: Mutex::new(load_chats_disk()),
             changes: Mutex::new(Vec::new()),
@@ -4790,6 +5315,10 @@ pub fn run() {
             stop_agent,
             undo_changes,
             answer_confirm,
+            answer_question,
+            get_mcp_servers,
+            save_mcp_servers,
+            read_image_file,
             load_chats,
             store_chats,
             server_info,

@@ -22,6 +22,12 @@ Dyllo Agent có thể:
 - Tự nén lịch sử trò chuyện khi quá dài để tiết kiệm token
 - Tự đọc hướng dẫn dự án trong `.dyllo/AGENTS.md` (hoặc `AGENTS.md`) và đưa vào lời nhắc
 - Đọc nội dung tệp PDF, Word `.docx`, Excel `.xlsx`, PowerPoint `.pptx` gửi kèm tin nhắn
+- Quản lý MCP ngay trong **Cài đặt**: bật/tắt, sửa, xoá server và thêm nhanh mẫu GitHub, trình duyệt (Playwright), tệp trong dự án
+- Gửi input vào lệnh nền (`send_background_input`), hỏi bạn chọn đáp án (`ask_user`), lập kế hoạch việc cần làm (`update_plan`) hiện ở đầu khung chat
+- Tìm toàn văn trong lịch sử chat: ô tìm ở thanh bên và công cụ `search_chats` cho agent
+- Tạo ảnh từ mô tả (`create_image`), lưu tệp `.jpg`, xem trước ngay trong app
+- Ước tính chi phí USD theo lượt và cả phiên từ bảng giá model trên máy chủ API; đặt giới hạn token mỗi phiên
+- Tab **WEB** ở bảng bên phải: xem trực tiếp trang web đang chạy; tự mở khi agent gọi `browser_preview`
 
 ## Hướng dẫn dự án (`AGENTS.md`)
 
@@ -35,6 +41,41 @@ Tệp là văn bản thuần (tối đa 12.000 ký tự). Ghi các quy ước c�
 ## Hoàn tác thay đổi tệp
 
 Trước khi ghi, sửa, tạo tài liệu, đổi tên hay xoá tệp, Dyllo Agent lưu bản sao tệp gốc vào `%APPDATA%\Dyllo Agent\backups`. Sau khi xong lượt, dưới câu trả lời có nút **Hoàn tác thay đổi tệp** để đưa các tệp về trạng thái trước lượt đó (tệp mới tạo sẽ bị xoá, tệp bị xoá được khôi phục). Nếu tệp đã bị sửa tiếp sau đó, app sẽ không hoàn tác để tránh ghi đè và báo rõ tệp nào. App giữ tối đa 80 bản hoàn tác gần nhất.
+
+## MCP trong Cài đặt
+
+Mở **Cài đặt → MCP (CÔNG CỤ NGOÀI)** để quản lý server MCP (stdio) mà không cần sửa tệp bằng tay:
+
+- Mỗi server có ô bật/tắt (tự lưu ngay), nút **Sửa** để đưa cấu hình vào biểu mẫu và nút **Xoá**. Server đang tắt có `"disabled": true` trong `%APPDATA%\Dyllo Agent\mcp.json` và không được khởi động.
+- Thêm nhanh bằng nút mẫu: **GitHub** (`npx -y @modelcontextprotocol/server-github`, cần token trong biến `GITHUB_PERSONAL_ACCESS_TOKEN`), **Trình duyệt (Playwright)** (`npx -y @playwright/mcp@latest`) và **Tệp trong dự án** (`npx -y @modelcontextprotocol/server-filesystem` kèm thư mục dự án). Bấm mẫu để điền sẵn, sửa nếu cần rồi bấm **Thêm / cập nhật server**.
+- Các mẫu dùng `npx` nên cần cài Node.js trên máy. Sau khi lưu, server tự khởi động lại ở lượt chat sau; công cụ MCP hiện với agent tên `mcp__<server>__<tool>`.
+
+## Hỏi đáp, kế hoạch và lệnh nền
+
+- **Hỏi bạn chọn (`ask_user`)**: khi cần quyết định, agent gọi `ask_user` với 2–6 lựa chọn. App hiện hộp thoại **Dyllo Agent hỏi**: bấm một lựa chọn, hoặc nhập câu trả lời khác rồi bấm **Gửi**, hoặc **Bỏ qua**. Trên giao diện web, câu hỏi hiện dạng hộp thoại chọn/nhập.
+- **Kế hoạch việc cần làm (`update_plan`)**: với việc nhiều bước, agent gửi danh sách việc (đang chờ, đang làm, xong). App hiện thẻ **Kế hoạch** ở đầu khung chat và cập nhật theo từng bước.
+- **Gửi input vào lệnh nền (`send_background_input`)**: lệnh nền nhận được dòng chữ gửi vào stdin (tự thêm Enter), dùng cho chương trình hỏi đáp, REPL hay script tương tác. Đọc phản hồi bằng `read_background_output`.
+
+## Tìm trong lịch sử chat
+
+- Ô tìm kiếm ở thanh bên lọc theo toàn bộ nội dung: tiêu đề, tin nhắn của bạn và câu trả lời của agent (không chỉ tiêu đề).
+- Agent có công cụ `search_chats(query)` để tìm trong mọi cuộc trò chuyện đã lưu và trả về đoạn trích kèm mã cuộc trò chuyện; sau đó có thể gọi `read_chat` để đọc thêm.
+
+## Tạo ảnh
+
+meoai.top không có API tạo ảnh, nên công cụ `create_image` dùng dịch vụ ảnh miễn phí Pollinations (`image.pollinations.ai`). Agent gọi `create_image(path, prompt, width?, height?)` với đường dẫn `.jpg`; ảnh được lưu trong thư mục làm việc, hiện trong bảng bên phải và có thể hoàn tác như các tệp khác. Ảnh do AI tạo bằng dịch vụ bên ngoài (miễn phí, không cần tài khoản); kết nối internet là cần thiết.
+
+## Chi phí và giới hạn token
+
+- App lấy bảng giá model từ `GET /models` của máy chủ API (USD trên 1 triệu token vào/ra) rồi ước tính chi phí từng lượt theo token thực tế. Dưới mỗi câu trả lời hiện token vào/ra và chi phí ước tính; thẻ **TOKEN ĐÃ DÙNG** ở thanh bên hiện tổng của cả cuộc trò chuyện kèm chi phí.
+- **Cài đặt → CHI PHÍ & GIỚI HẠN TOKEN**: đặt **Giới hạn token mỗi phiên** (`max_chat_tokens`, 0 = không giới hạn). Khi tổng token vào + ra của cuộc trò chuyện đạt giới hạn, app báo và không gửi tin nhắn mới cho tới khi bạn tăng giới hạn hoặc mở cuộc trò chuyện mới.
+- Nếu máy chủ API không trả bảng giá cho model đang dùng, app chỉ hiện số token, không hiện chi phí.
+
+## Xem trước trang web (tab WEB)
+
+- Bảng bên phải có thêm tab **WEB**. Nhập địa chỉ trang đang chạy (ví dụ `http://127.0.0.1:3000`) rồi bấm **Mở** để xem trực tiếp trong app; nút **↻** tải lại trang.
+- Khi agent gọi `browser_preview`, app tự chuyển sang tab **WEB** và mở địa chỉ đó. Địa chỉ được nhớ cho lần mở sau.
+- Một số trang chặn nhúng trong khung (tiêu đề `X-Frame-Options`/`CSP`) sẽ không hiện được trong tab WEB; khi đó hãy dùng `browser_open` để mở bằng trình duyệt.
 
 ## Luật tự động (`rules.json`)
 
@@ -102,7 +143,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.15.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.16.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -121,10 +162,10 @@ App cần WebView2. Windows 11 đã có sẵn. Windows 10 thường cũng có; n
 
 - **＋ Cuộc trò chuyện mới**: mở cuộc trò chuyện trống (`Ctrl+N`).
 - **Thư mục làm việc**: bấm để chọn thư mục Dyllo Agent được phép đọc và ghi.
-- **Tìm cuộc trò chuyện**: gõ để lọc danh sách (`Ctrl+F`).
+- **Tìm trong lịch sử chat**: gõ để lọc theo tiêu đề và toàn bộ nội dung tin nhắn/câu trả lời (`Ctrl+F`).
 - Danh sách cuộc trò chuyện nhóm theo thư mục. Bấm để mở lại. Bấm chuột phải để **Đổi tên** hoặc **Xoá**.
 - Thẻ **TOKEN ĐÃ DÙNG** hiện số token của cuộc trò chuyện đang mở.
-- **⚙ Cài đặt**: mở cửa sổ nhập Base URL, API Key, model, mức suy luận (`Ctrl+,`).
+- **⚙ Cài đặt**: mở cửa sổ nhập Base URL, API Key, model, mức suy luận, giới hạn token và quản lý MCP (`Ctrl+,`).
 - **Mức suy luận**: bấm nút model ở thanh chat để mở bảng chọn mức ngay trên thanh chat. Bảng có tên mức hiện tại, tên model và thanh trượt 5 nấc: Mặc định, Tắt, Thấp, Cao, Tối đa. Nút model hiện mức đang chọn. Cũng chọn được trong Cài đặt. App gửi kèm `reasoning_effort` (`none`, `low`, `high`, `max`) khi gọi API. Mục này chỉ có tác dụng khi API key trên meoai.top đặt chế độ **Chỉ khi client không truyền**; nếu đặt **Ép áp dụng (ghi đè client)** thì meoai.top luôn dùng mức trên dashboard.
 
 **Thanh trên**
@@ -152,7 +193,8 @@ App cần WebView2. Windows 11 đã có sẵn. Windows 10 thường cũng có; n
 
 - Tab **TỆP**: cây tệp của thư mục làm việc. Bấm mũi tên để mở thư mục con, bấm tên tệp để xem trước nội dung. Có nút **↻** để tải lại và nút **✕** để đóng bảng.
 - Tab **THAY ĐỔI**: danh sách tệp Dyllo Agent đã ghi hoặc sửa trong cuộc trò chuyện, kèm số dòng thêm (+), bớt (−). Bấm vào tệp để xem nội dung hiện tại.
-- Màn xem trước có nút **‹** để quay lại và nút **Sao chép** nội dung tệp.
+- Tab **WEB**: nhập địa chỉ trang web đang chạy rồi bấm **Mở** để xem trực tiếp trong bảng; agent gọi `browser_preview` thì tab này tự mở theo trang.
+- Màn xem trước có nút **‹** để quay lại và nút **Sao chép** nội dung tệp. Ảnh `.jpg/.png/.gif/.webp` hiện trực tiếp trong khung xem trước.
 
 **Lịch sử trò chuyện**
 
@@ -162,13 +204,14 @@ App lưu lịch sử trong `%APPDATA%\Dyllo Agent\chats.json`. Lịch sử dùng
 
 - App tự chạy máy chủ web nội bộ ở cổng `4870` (cấu hình `web_port`). Mở **Cài đặt → MÁY CHỦ WEB & ĐIỆN THOẠI** để xem liên kết trên máy, liên kết cùng Wi-Fi cho điện thoại và mã truy cập.
 - Bấm **Bật truy cập từ xa (miễn phí)** để tạo liên kết công khai qua SSH (serveo.net, dự phòng localhost.run). App dùng `ssh.exe` có sẵn trong Windows 10/11. Chỉ cần token của bạn ở meoai.top; không cần thẻ. Liên kết có dạng `https://…/t/<mã>`: mở là vào ngay, không phải nhập mã. Điện thoại tự nhớ mã cho lần sau. Khi tắt app hẳn, liên kết tắt theo. App nhớ trạng thái đang bật trong `config.json` (`tunnel_on`): mở lại app hoặc cài bản mới thì tự bật lại truy cập từ xa, giữ nguyên liên kết cố định. Bấm tắt trong Cài đặt thì app mới thôi tự bật. App tự bật lại liên kết khi Serveo hết hạn (khoảng 10 phút chưa đăng ký khóa, khoảng 30 phút có khóa): cùng tên cố định nếu có khóa. Nếu Serveo từ chối hoặc phải đổi liên kết, app báo bằng thông báo Windows và dòng lỗi trong Cài đặt, rồi tự thử lại. Bấm **Đăng ký Serveo (nhanh, tên cố định)** để có tên cố định: đăng nhập Google/GitHub một lần để thêm khóa tự tạo, rồi tắt và bật lại truy cập từ xa. Serveo miễn phí có trang cảnh báo của Serveo, bấm “Continue to Site” là vào. Bật **Tự chạy cùng Windows** trong Cài đặt (mục TỰ CHẠY & CẬP NHẬT) để app tự chạy ẩn ở khay khi mở máy. Cũng trong mục đó, app tự kiểm tra bản mới trên GitHub và báo khi có bản mới; bấm **Tải và cài bản mới** để app tải, cài rồi tự mở lại.
+- Giao diện web có thêm hộp thoại hỏi đáp của `ask_user` (nhập số thứ tự hoặc câu trả lời).
 - Đóng cửa sổ app: app thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Bấm đúp biểu tượng khay để mở lại. Chọn **Thoát hẳn** trong menu chuột phải của biểu tượng khay để tắt hẳn.
 - Giao diện web có đủ: danh sách dự án, chat, gửi tin, dừng, duyệt lệnh, đổi model `auto`.
 
 **Kỹ năng, MCP, agent con, bộ định tuyến model**
 
 - **Kỹ năng**: đặt tệp `.md` trong `<dự án>\.dyllo\skills\` hoặc `%APPDATA%\Dyllo Agent\skills\`. Phần đầu tệp có `name:` và `description:` giữa hai dòng `---`, sau đó là hướng dẫn. Agent gọi `use_skill` khi việc khớp mô tả.
-- **MCP**: sửa `%APPDATA%\Dyllo Agent\mcp.json`, mục `servers` gồm `command`, `args`, `env`. Công cụ MCP hiện với agent dưới tên `mcp__<server>__<tool>`.
+- **MCP**: quản lý trong **Cài đặt → MCP** (bật/tắt, sửa, xoá, mẫu nhanh) hoặc sửa trực tiếp `%APPDATA%\Dyllo Agent\mcp.json`, mục `servers` gồm `command`, `args`, `env`, `disabled` (tuỳ chọn). Công cụ MCP hiện với agent dưới tên `mcp__<server>__<tool>`.
 - **Agent con**: agent gọi `spawn_subagent(task)` để tách việc tìm kiếm/đọc nhiều tệp sang ngữ cảnh riêng.
 - **Bộ định tuyến**: chọn model **Tự động (router)** trong bảng model hoặc nhập `auto` trong Cài đặt. Agent tự chọn model rẻ/nhanh cho việc thường, model mạnh cho việc khó, model nhìn ảnh khi có ảnh, và tự thử model khác khi lỗi.
 
@@ -199,7 +242,8 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.15.0_x64-setup.exe`: bộ cài setup
+- App dùng thêm dịch vụ ảnh miễn phí Pollinations khi tạo ảnh (chỉ gửi câu lệnh mô tả ảnh tới `image.pollinations.ai`)
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.16.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

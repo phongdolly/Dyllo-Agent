@@ -48,7 +48,7 @@ fn ensure_config_file() {
         let _ = fs::create_dir_all(config_dir());
         let sample = json!({
             "servers": {},
-            "_huong_dan": "Them server MCP (stdio) vao servers. Vi du: \"filesystem\": {\"command\": \"npx\", \"args\": [\"-y\", \"@modelcontextprotocol/server-filesystem\", \"C:/duong/dan\"]}"
+            "_huong_dan": "Them server MCP (stdio) vao servers. Vi du: \"filesystem\": {\"command\": \"npx\", \"args\": [\"-y\", \"@modelcontextprotocol/server-filesystem\", \"C:/duong/dan\"], \"env\": {}, \"disabled\": false}. Dat disabled=true de tat server."
         });
         let _ = fs::write(p, serde_json::to_string_pretty(&sample).unwrap_or_default());
     }
@@ -67,12 +67,28 @@ pub fn load_servers() -> Vec<(String, Value)> {
     let mut out = Vec::new();
     if let Some(obj) = data.get("servers").and_then(|v| v.as_object()) {
         for (name, cfg) in obj {
+            if cfg.get("disabled").and_then(|v| v.as_bool()).unwrap_or(false) {
+                continue;
+            }
+            if cfg.get("enabled").and_then(|v| v.as_bool()).map(|e| !e).unwrap_or(false) {
+                continue;
+            }
             if cfg.get("command").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false) {
                 out.push((name.clone(), cfg.clone()));
             }
         }
     }
     out
+}
+
+// Dung het cac server MCP dang chay (sau khi doi cau hinh).
+pub fn reset_all() {
+    let mut map = procs().lock().unwrap();
+    for (_, mut p) in map.drain() {
+        let _ = p.child.kill();
+        let _ = p.child.wait();
+    }
+    tool_map().lock().unwrap().clear();
 }
 
 fn sanitize(name: &str) -> String {

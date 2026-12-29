@@ -66,7 +66,7 @@
 
     <div class="sb-search">
       <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>
-      <input id="chat-search" type="text" placeholder="Tìm cuộc trò chuyện…" autocomplete="off" spellcheck="false">
+      <input id="chat-search" type="text" placeholder="Tìm trong lịch sử chat…" autocomplete="off" spellcheck="false">
     </div>
 
     <div id="chat-list" class="sb-list"></div>
@@ -75,6 +75,7 @@
       <div class="usage-card">
         <div class="usage-label">TOKEN ĐÃ DÙNG</div>
         <div class="usage-value" id="usage-value">0 vào · 0 ra</div>
+        <div class="usage-cost hidden" id="usage-cost"></div>
       </div>
     </div>
   </aside>
@@ -212,6 +213,7 @@
       <div class="panel-tabs">
         <button class="ptab active" data-tab="files">TỆP</button>
         <button class="ptab" data-tab="changes">THAY ĐỔI</button>
+        <button class="ptab" data-tab="web">WEB</button>
       </div>
       <div class="panel-actions">
         <button class="icon-btn sm" id="btn-refresh-tree" title="Tải lại">
@@ -242,6 +244,25 @@
     <div class="modal-actions">
       <button class="btn ghost" id="confirm-deny">Từ chối</button>
       <button class="btn primary" id="confirm-allow">Cho phép</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hop thoai hoi nguoi dung -->
+<div class="overlay hidden" id="ask-overlay">
+  <div class="modal confirm-modal">
+    <div class="modal-icon blue">
+      <svg viewBox="0 0 20 20"><path d="M7.5 7.5a2.5 2.5 0 1 1 3.8 2.1c-1 .6-1.3 1.1-1.3 2.1M10 14.2v.3"/></svg>
+    </div>
+    <h2>Dyllo Agent hỏi</h2>
+    <p class="ask-question" id="ask-question"></p>
+    <div class="ask-options" id="ask-options"></div>
+    <div class="ask-custom">
+      <input id="ask-input" type="text" placeholder="Hoặc nhập câu trả lời khác…" spellcheck="false" autocomplete="off">
+      <button class="btn primary sm" id="ask-send" type="button">Gửi</button>
+    </div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="ask-skip" type="button">Bỏ qua</button>
     </div>
   </div>
 </div>
@@ -299,6 +320,35 @@
         <button class="btn ghost sm" id="open-cfg" type="button">Mở thư mục cấu hình</button>
       </div>
       <small>Đóng cửa sổ app sẽ thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Kỹ năng: tệp <b>.dyllo/skills/*.md</b> trong dự án. MCP: tệp <b>mcp.json</b> trong thư mục cấu hình.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">CHI PHÍ &amp; GIỚI HẠN TOKEN</div>
+      <label class="field">
+        <span>Giới hạn token mỗi phiên (0 = không giới hạn)</span>
+        <input id="set-max-tokens" type="number" min="0" step="1000" placeholder="0" spellcheck="false" autocomplete="off">
+      </label>
+      <small>Chi phí mỗi lượt và cả phiên được ước tính theo bảng giá model trên máy chủ API (USD). Khi phiên đạt giới hạn token, app chặn tin nhắn mới cho tới khi bạn tăng giới hạn hoặc mở cuộc trò chuyện mới.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">MCP (CÔNG CỤ NGOÀI)</div>
+      <div id="mcp-list" class="mcp-list">Đang đọc…</div>
+      <div class="web-actions">
+        <span class="mcp-hint">Thêm nhanh:</span>
+        <button class="btn ghost sm" type="button" data-mcp-preset="github">GitHub</button>
+        <button class="btn ghost sm" type="button" data-mcp-preset="browser">Trình duyệt (Playwright)</button>
+        <button class="btn ghost sm" type="button" data-mcp-preset="filesystem">Tệp trong dự án</button>
+      </div>
+      <div class="mcp-form">
+        <input id="mcp-name" type="text" placeholder="Tên server (vd: github)" spellcheck="false" autocomplete="off">
+        <input id="mcp-command" type="text" placeholder="Lệnh (vd: npx)" spellcheck="false" autocomplete="off">
+        <textarea id="mcp-args" rows="2" placeholder="Tham số, mỗi dòng một tham số&#10;vd: -y&#10;@modelcontextprotocol/server-github" spellcheck="false"></textarea>
+        <textarea id="mcp-env" rows="2" placeholder="Biến môi trường, mỗi dòng KEY=VALUE&#10;vd: GITHUB_PERSONAL_ACCESS_TOKEN=..." spellcheck="false"></textarea>
+        <div class="web-actions">
+          <button class="btn ghost sm" id="mcp-save" type="button">Thêm / cập nhật server</button>
+          <span id="mcp-msg" class="mcp-msg"></span>
+        </div>
+      </div>
+      <small>Bật/tắt ngay ở danh sách trên (tự lưu). Các mẫu cần Node.js (npx). GitHub cần token trong biến <b>GITHUB_PERSONAL_ACCESS_TOKEN</b>. Tệp cấu hình: <b>mcp.json</b>.</small>
     </div>
     <div class="web-box">
       <div class="web-title">TỰ CHẠY &amp; CẬP NHẬT</div>

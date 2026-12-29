@@ -221,7 +221,9 @@ function toolLabel(name) {
     browser_preview: 'Xem thử trang web', browser_open: 'Mở trình duyệt', use_skill: 'Dùng kỹ năng',
     spawn_subagent: 'Agent con',
     start_background_command: 'Chạy nền', read_background_output: 'Đọc output nền',
-    list_background_commands: 'Lệnh nền', stop_background_command: 'Dừng lệnh nền'
+    list_background_commands: 'Lệnh nền', stop_background_command: 'Dừng lệnh nền',
+    send_background_input: 'Gửi input nền', ask_user: 'Hỏi người dùng', update_plan: 'Lập kế hoạch',
+    search_chats: 'Tìm trong chat', create_image: 'Tạo ảnh'
   };
   if (m[name]) return m[name];
   if (name.indexOf('mcp__') === 0) return 'MCP: ' + name.slice(5).replace(/__/g, ' / ');
@@ -240,6 +242,11 @@ function toolArg(name, args) {
   if (name === 'fetch_url' || name === 'browser_preview' || name === 'browser_open') return args.url || '';
   if (name === 'spawn_subagent') return args.task || '';
   if (name === 'use_skill') return args.name || '';
+  if (name === 'send_background_input') return (args.id || '') + ' · ' + String(args.input || '').slice(0, 40);
+  if (name === 'ask_user') return String(args.question || '').slice(0, 80);
+  if (name === 'update_plan') return (Array.isArray(args.items) ? args.items.length : 0) + ' việc';
+  if (name === 'search_chats') return String(args.query || '');
+  if (name === 'create_image') return (args.path || '') + (args.prompt ? ' · ' + String(args.prompt).slice(0, 40) : '');
   return args.path || '';
 }
 function timeAgo(ts) {
@@ -463,6 +470,21 @@ function handleEvent(ev) {
     }
     return;
   }
+  if (ev.type === 'ask_request') {
+    if (RUN && (!ev.chat_id || ev.chat_id === RUN.chatId)) {
+      const opts = Array.isArray(ev.options) ? ev.options : [];
+      const text = (ev.question || '') + '\n\n' + opts.map((o, i) => (i + 1) + '. ' + o).join('\n');
+      const a = window.prompt(text, opts[0] || '');
+      let answer = '';
+      if (a != null) {
+        const t = a.trim();
+        const n = parseInt(t, 10);
+        answer = (/^\d+$/.test(t) && n >= 1 && n <= opts.length) ? opts[n - 1] : t;
+      }
+      api('/api/answer', { method: 'POST', body: JSON.stringify({ answer }) }).catch(() => {});
+    }
+    return;
+  }
   if (!RUN) return;
   if (ev.chat_id && ev.chat_id !== RUN.chatId) return;
   const chat = S.chats.find((c) => c.id === RUN.chatId);
@@ -489,7 +511,11 @@ function handleEvent(ev) {
       if (!ev.failed) ex.model = ev.model || '';
       break;
     case 'usage':
-      chat.tokens = { in: ev.tokens_in || 0, out: ev.tokens_out || 0 };
+      chat.tokens = { in: ev.tokens_in || 0, out: ev.tokens_out || 0, cost_usd: typeof ev.cost_usd === 'number' ? ev.cost_usd : null };
+      ex.tokens = { in: ev.tokens_in || 0, out: ev.tokens_out || 0, cost_usd: typeof ev.cost_usd === 'number' ? ev.cost_usd : null };
+      break;
+    case 'plan':
+      chat.plan = Array.isArray(ev.items) ? ev.items : [];
       break;
     case 'history':
       chat.apiMessages = ev.messages || [];

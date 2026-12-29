@@ -558,6 +558,16 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
         return;
     }
 
+    if req.method == "POST" && path == "/api/answer" {
+        let answer = body.get("answer").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        let sender = state.inner.ask_tx.lock().unwrap().take();
+        if let Some(tx) = sender {
+            let _ = tx.send(answer);
+        }
+        respond_json(stream, 200, &json!({"ok": true}));
+        return;
+    }
+
     respond_json(stream, 404, &json!({"error": "Không có đường dẫn này."}));
 }
 
