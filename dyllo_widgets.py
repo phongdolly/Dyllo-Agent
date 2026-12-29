@@ -11,6 +11,13 @@ from dyllo_theme import (
     display_lines, rounded_points,
 )
 
+_CODE_RE = re.compile(
+    r"(?P<com>#.*$|//.*$)"
+    r"|(?P<str>\"(?:\\.|[^\"\\])*\"|'(?:\\.|[^'\\])*'|`(?:\\.|[^`\\])*`)"
+    r"|(?P<num>\b\d+(?:\.\d+)?\b)"
+    r"|(?P<kw>\b(?:def|class|return|if|elif|else|for|while|in|not|and|or|import|from|as|with|try|except|finally|raise|pass|break|continue|lambda|yield|None|True|False|self|function|const|let|var|new|async|await|export|default|typeof|instanceof|null|undefined|true|false|this|public|private|static|void|int|float|str|bool|print|switch|case|catch|throw|del|global|nonlocal|assert|is)\b)"
+)
+
 
 class ScrollFrame(tk.Frame):
     """Khung có thể cuộn dọc. Nội dung đặt trong thuộc tính .inner."""
@@ -159,16 +166,20 @@ class MarkdownView(tk.Text):
         self._px = max(200, int(px))
         self._base = base_font
         self._bg = bg
-        self.tag_configure("h1", font=FONTS["md_h1"], spacing1=6, spacing3=4)
-        self.tag_configure("h2", font=FONTS["md_h2"], spacing1=6, spacing3=3)
+        self.tag_configure("h1", font=FONTS["md_h1"], foreground="#f5f2ff", spacing1=8, spacing3=5)
+        self.tag_configure("h2", font=FONTS["md_h2"], foreground="#d9ccff", spacing1=7, spacing3=3)
         self.tag_configure("h3", font=FONTS["md_bold"], spacing1=4, spacing3=2)
         self.tag_configure("bold", font=FONTS["md_bold"])
         self.tag_configure("italic", font=FONTS["md_italic"])
         self.tag_configure("code", font=FONTS["mono"], background=CODE_BG,
                            foreground="#e3d7ff")
         self.tag_configure("codeblock", font=FONTS["mono"], background=CODE_BG,
-                           foreground="#d8d0ee", lmargin1=12, lmargin2=12,
-                           spacing1=0, spacing3=0)
+                           foreground="#d8d0ee", lmargin1=14, lmargin2=14, rmargin=10,
+                           spacing1=2, spacing3=2)
+        self.tag_configure("syn_com", foreground="#6f7d95", font=FONTS["mono"])
+        self.tag_configure("syn_str", foreground="#a5e6a8", font=FONTS["mono"])
+        self.tag_configure("syn_num", foreground="#f5c97a", font=FONTS["mono"])
+        self.tag_configure("syn_kw", foreground="#c4a7ff", font=FONTS["mono"])
         self.tag_configure("bullet", lmargin1=12, lmargin2=28)
         self.tag_configure("num", lmargin1=12, lmargin2=32)
         self._render(text)
@@ -215,7 +226,7 @@ class MarkdownView(tk.Text):
                 if self._has_content() and not self._ends_nl():
                     self.insert("end", "\n")
                 for cl in code_buf:
-                    self.insert("end", cl + "\n", ("codeblock",))
+                    self._insert_code_line(cl)
             code_buf = []
 
         for line in lines:
@@ -265,6 +276,24 @@ class MarkdownView(tk.Text):
         while self.get("end-2c", "end-1c") == "\n" and self._has_content():
             self.delete("end-2c", "end-1c")
 
+    def _insert_code_line(self, line: str) -> None:
+        base = self.index("end-1c")
+        self.insert("end", line + "\n", ("codeblock",))
+        if not line.strip():
+            return
+        for m in _CODE_RE.finditer(line):
+            kind = m.lastgroup
+            if not kind:
+                continue
+            try:
+                self.tag_add("syn_" + kind, f"{base}+{m.start()}c", f"{base}+{m.end()}c")
+            except tk.TclError:
+                pass
+        self.tag_raise("syn_com")
+        self.tag_raise("syn_str")
+        self.tag_raise("syn_num")
+        self.tag_raise("syn_kw")
+
     def set_px(self, px: int) -> None:
         self._px = max(200, int(px))
         unit = max(1, FONTS[self._base].measure("0"))
@@ -276,6 +305,21 @@ class MarkdownView(tk.Text):
         try:
             self.update_idletasks()
             n = display_lines(self)
+            # Tiêu đề và khối mã có khoảng đệm dọc, nên tính theo pixel cho đủ chỗ.
+            try:
+                yp = self.count("1.0", "end", "ypixels")
+                if isinstance(yp, (tuple, list)):
+                    yp = int(yp[0]) if yp else 0
+                yp = int(yp or 0)
+            except (tk.TclError, TypeError, ValueError):
+                yp = 0
+            if yp > 0:
+                try:
+                    pad = int(self.cget("spacing1")) + int(self.cget("spacing3"))
+                except (tk.TclError, TypeError, ValueError):
+                    pad = 0
+                ls = max(1, FONTS[self._base].metrics("linespace") + pad)
+                n = max(n, (yp + ls - 1) // ls)
             self.configure(height=max(1, n))
         except tk.TclError:
             pass

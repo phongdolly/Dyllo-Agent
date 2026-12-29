@@ -41,7 +41,7 @@ Bạn cũng có thể cấu hình bằng biến môi trường thay vì `config.
 
 ## Dùng giao diện cửa sổ (app)
 
-Nhấp đúp tệp `Dyllo-App.cmd` trong thư mục Dyllo, hoặc nhấp đúp biểu tượng **Dyllo** trên Desktop. App có giao diện tối với thanh bên và khung chat.
+Nhấp đúp tệp `Dyllo-App.cmd` trong thư mục Dyllo, hoặc nhấp đúp biểu tượng **Dyllo** trên Desktop. App có giao diện tối kiểu Freebuff: thanh bên, khung chat ở giữa và bảng tệp bên phải.
 
 **Thanh bên**
 
@@ -53,19 +53,27 @@ Nhấp đúp tệp `Dyllo-App.cmd` trong thư mục Dyllo, hoặc nhấp đúp b
 
 **Thanh trên**
 
-- Nút **☰**: ẩn hoặc hiện thanh bên.
+- Nút **☰**: ẩn hoặc hiện thanh bên (`Ctrl+B`).
 - Nút tên thư mục: đổi thư mục làm việc.
-- **Model**: đổi nhanh model. Nút **⚙** mở cài đặt.
+- Tên cuộc trò chuyện đang mở.
+- Nút **▤ Tệp**: ẩn hoặc hiện bảng bên phải (`Ctrl+Shift+E`). Nút **⚙** mở cài đặt (`Ctrl+,`).
 
 **Khung chat**
 
 - Nhập việc cần làm vào ô dưới cùng rồi nhấn **Enter**. `Shift+Enter` để xuống dòng.
+- Trong ô nhập có nút chọn **model** nhanh (bấm để đổi model) và ô **Tự chạy lệnh**. Nếu bật ô này, Dyllo chạy lệnh shell mà không hỏi. Mặc định là hỏi trước.
 - Khi Dyllo làm việc, nút gửi thành nút **■** để dừng giữa chừng.
-- Mỗi bước công cụ hiện thành thẻ (Xem thư mục, Đọc tệp, Ghi tệp, Sửa tệp, Chạy lệnh). Bấm vào thẻ để xem tham số và kết quả.
-- Thẻ **Suy nghĩ** hiện phần suy nghĩ của model (thu gọn sẵn). Bấm để mở.
-- Cuối câu trả lời có thời gian chạy và danh sách tệp đã thay đổi.
-- Màn hình chào có 4 gợi ý việc mẫu. Bấm để gửi ngay.
-- Ô **Tự chạy lệnh**: nếu bật, Dyllo chạy lệnh shell mà không hỏi. Mặc định là hỏi trước.
+- Mỗi bước công cụ hiện thành thẻ có biểu tượng (Xem thư mục, Đọc tệp, Ghi tệp, Sửa tệp, Chạy lệnh). Bấm vào thẻ để xem tham số và kết quả.
+- Thẻ **Suy nghĩ của Dyllo** hiện phần suy nghĩ của model (thu gọn sẵn). Bấm để mở.
+- Câu trả lời có tên **Dyllo**, chữ markdown, khối mã tô màu và nút **Sao chép**.
+- Cuối câu trả lời có thời gian chạy và nút **Xem thay đổi →** mở bảng thay đổi bên phải.
+- Màn hình chào có ô giới thiệu và 6 gợi ý việc mẫu. Bấm để gửi ngay.
+
+**Bảng bên phải**
+
+- Tab **TỆP**: cây tệp của thư mục làm việc. Bấm mũi tên để mở thư mục con, bấm tên tệp để xem trước nội dung. Có nút **↻** để tải lại và nút **✕** để đóng bảng.
+- Tab **THAY ĐỔI**: danh sách tệp Dyllo đã ghi hoặc sửa trong cuộc trò chuyện, kèm số dòng thêm (+), bớt (−). Bấm vào tệp để xem nội dung hiện tại.
+- Màn xem trước có nút **‹ Quay lại** và **Sao chép** nội dung tệp.
 
 **Lịch sử trò chuyện**
 
@@ -135,6 +143,7 @@ Dyllo/
 ├─ dyllo_theme.py      màu sắc, phông chữ, hàm dùng chung
 ├─ dyllo_widgets.py    vùng cuộn, nút bo góc, hiển thị markdown
 ├─ dyllo_cards.py      thẻ công cụ, thẻ suy nghĩ, hộp thoại
+├─ dyllo_panel.py      bảng bên phải: cây tệp, thay đổi, xem trước tệp
 ├─ dyllo.cmd           chạy dòng lệnh nhanh cho Windows
 ├─ Dyllo-App.cmd       mở app cửa sổ
 ├─ chats/              lịch sử trò chuyện (tự tạo, đã bị git bỏ qua)

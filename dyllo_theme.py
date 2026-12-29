@@ -7,27 +7,30 @@ import tkinter as tk
 import tkinter.font as tkfont
 import tkinter.ttk as ttk
 
-BG = "#0e0b14"
-SIDEBAR = "#0b0912"
-CARD = "#1b1627"
-CARD_HOVER = "#261f38"
-BORDER = "#2c2540"
+BG = "#0d0e13"
+SIDEBAR = "#0a0b10"
+PANEL = "#0f1017"
+CARD = "#161823"
+CARD_HOVER = "#1e2130"
+BORDER = "#252838"
 ACCENT = "#b9a3ff"
-ACCENT_HOVER = "#cbb8ff"
+ACCENT_HOVER = "#cdbbff"
 ACCENT_DARK = "#7c5cf0"
-TEXT = "#ece8f5"
-MUTED = "#948ca8"
-DIM = "#6c6580"
-GREEN = "#7ee0a3"
+TEXT = "#eceaf5"
+MUTED = "#9a97ad"
+DIM = "#6c6a80"
+GREEN = "#6ee7a0"
 RED = "#ff7b8a"
 RED_HOVER = "#ff98a4"
 YELLOW = "#f5c97a"
-USER_BG = "#2a2240"
-CODE_BG = "#0a0810"
-CHIP_BG = "#221b33"
+BLUE = "#7cc4ff"
+PINK = "#f29ad0"
+USER_BG = "#272346"
+CODE_BG = "#0a0b11"
+CHIP_BG = "#1c1a33"
 ERR_BG = "#2a141b"
-BTN_DARK = "#3a2f52"
-BTN_DARK_HOVER = "#4d4068"
+BTN_DARK = "#2f2a4a"
+BTN_DARK_HOVER = "#40396a"
 
 FONTS: dict = {}
 
@@ -35,9 +38,12 @@ FONTS: dict = {}
 def setup_fonts() -> None:
     FONTS.clear()
     fam = "Segoe UI"
+    sym = "Segoe UI Symbol"
     FONTS.update({
+        "hero": tkfont.Font(family=fam, size=22, weight="bold"),
         "h1": tkfont.Font(family=fam, size=19, weight="bold"),
         "h2": tkfont.Font(family=fam, size=12, weight="bold"),
+        "brand": tkfont.Font(family=fam, size=13, weight="bold"),
         "title": tkfont.Font(family=fam, size=11, weight="bold"),
         "ui": tkfont.Font(family=fam, size=10),
         "ui_bold": tkfont.Font(family=fam, size=10, weight="bold"),
@@ -52,6 +58,8 @@ def setup_fonts() -> None:
         "mono": tkfont.Font(family="Consolas", size=9),
         "mono_small": tkfont.Font(family="Consolas", size=8),
         "icon": tkfont.Font(family=fam, size=11),
+        "sym": tkfont.Font(family=sym, size=10),
+        "sym_small": tkfont.Font(family=sym, size=9),
         "send": tkfont.Font(family=fam, size=12, weight="bold"),
     })
 
@@ -75,6 +83,18 @@ def init_style(root: tk.Misc) -> None:
         }),
     ])
     style.configure(
+        "Dark.Horizontal.TScrollbar", troughcolor=CODE_BG, background=BORDER,
+        bordercolor=CODE_BG, darkcolor=BORDER, lightcolor=BORDER, arrowcolor=MUTED,
+        relief="flat", width=8,
+    )
+    style.map("Dark.Horizontal.TScrollbar", background=[("active", MUTED)])
+    style.layout("Dark.Horizontal.TScrollbar", [
+        ("Horizontal.Scrollbar.trough", {
+            "sticky": "ew",
+            "children": [("Horizontal.Scrollbar.thumb", {"expand": "1", "sticky": "nswe"})],
+        }),
+    ])
+    style.configure(
         "Dark.TCombobox", fieldbackground=CARD, background=CARD, foreground=TEXT,
         arrowcolor=TEXT, bordercolor=BORDER, lightcolor=BORDER, darkcolor=BORDER,
         selectbackground=CARD, selectforeground=TEXT, padding=6, arrowsize=14,
@@ -94,6 +114,17 @@ def init_style(root: tk.Misc) -> None:
     root.option_add("*TCombobox*Listbox.selectBackground", ACCENT_DARK)
     root.option_add("*TCombobox*Listbox.selectForeground", "#ffffff")
     root.option_add("*TCombobox*Listbox.font", "Segoe UI 9")
+
+
+def mix(c1: str, c2: str, t: float) -> str:
+    """Trộn hai màu #rrggbb. t = 0 cho c1, t = 1 cho c2."""
+    try:
+        t = max(0.0, min(1.0, float(t)))
+        a = [int(c1[i:i + 2], 16) for i in (1, 3, 5)]
+        b = [int(c2[i:i + 2], 16) for i in (1, 3, 5)]
+        return "#" + "".join(f"{int(round(x + (y - x) * t)):02x}" for x, y in zip(a, b))
+    except (ValueError, IndexError, TypeError):
+        return c1
 
 
 def rounded_points(x1: float, y1: float, x2: float, y2: float, r: float) -> list:
@@ -157,6 +188,15 @@ def fmt_tokens(n: int) -> str:
     if n >= 1000:
         return f"{n / 1000:.1f}K"
     return str(n)
+
+
+def fmt_size(n: int) -> str:
+    n = int(n or 0)
+    if n < 1024:
+        return f"{n} B"
+    if n < 1024 * 1024:
+        return f"{n / 1024:.1f} KB"
+    return f"{n / (1024 * 1024):.1f} MB"
 
 
 def rel_time(ts: float) -> str:

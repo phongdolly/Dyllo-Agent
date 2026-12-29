@@ -6,9 +6,9 @@ import json
 import tkinter as tk
 
 from dyllo_theme import (
-    ACCENT, ACCENT_DARK, ACCENT_HOVER, BG, BORDER, CARD, CARD_HOVER,
-    CODE_BG, DIM, FONTS, GREEN, MUTED, RED, RED_HOVER, TEXT, YELLOW,
-    display_lines, fmt_secs, short,
+    ACCENT, ACCENT_DARK, ACCENT_HOVER, BG, BLUE, BORDER, CARD, CARD_HOVER,
+    CODE_BG, DIM, FONTS, GREEN, MUTED, PINK, RED, RED_HOVER, TEXT, YELLOW,
+    display_lines, fmt_secs, mix, rounded_points, short,
 )
 from dyllo_widgets import MarkdownView, RoundedButton
 
@@ -19,6 +19,24 @@ TOOL_LABELS = {
     "replace_in_file": "Sửa tệp",
     "run_command": "Chạy lệnh",
 }
+
+TOOL_ICONS = {
+    "list_dir": ("▤", BLUE),
+    "read_file": ("▤", ACCENT),
+    "write_file": ("✎", GREEN),
+    "replace_in_file": ("✎", YELLOW),
+    "run_command": ("▶", PINK),
+}
+
+
+def icon_tile(parent: tk.Misc, bg: str, glyph: str, color: str, size: int = 24) -> tk.Canvas:
+    """Ô vuông bo góc có biểu tượng, dùng cho thẻ công cụ và gợi ý."""
+    cv = tk.Canvas(parent, width=size, height=size, bg=bg, highlightthickness=0, bd=0)
+    cv.create_polygon(rounded_points(0.5, 0.5, size - 0.5, size - 0.5, size // 3),
+                      smooth=True, splinesteps=18, fill=mix(color, bg, 0.78))
+    cv.create_text(size / 2, size / 2, text=glyph, fill=color,
+                   font=FONTS["sym_small"])
+    return cv
 
 
 def tool_summary(name: str, args: dict) -> str:
@@ -49,12 +67,13 @@ class ToolCard(tk.Frame):
 
         header = tk.Frame(self, bg=CARD)
         header.pack(fill="x")
-        self._dot = tk.Label(header, text="●", bg=CARD, fg=YELLOW if running else GREEN,
-                             font=FONTS["tiny"], padx=8)
-        self._dot.pack(side="left", pady=8)
+        glyph, color = TOOL_ICONS.get(name, ("●", ACCENT))
+        self._glyph = glyph
+        self._icon = icon_tile(header, CARD, glyph, color, 24)
+        self._icon.pack(side="left", padx=(9, 0), pady=7)
         self._title = tk.Label(header, text=TOOL_LABELS.get(name, name), bg=CARD,
                                fg=TEXT, font=FONTS["small_bold"])
-        self._title.pack(side="left", padx=(0, 8))
+        self._title.pack(side="left", padx=(9, 8))
         self._status = tk.Label(header, text="đang chạy…" if running else "", bg=CARD,
                                 fg=YELLOW, font=FONTS["small"])
         self._status.pack(side="right", padx=(6, 8))
@@ -63,21 +82,32 @@ class ToolCard(tk.Frame):
         self._summary = tk.Label(header, text=tool_summary(name, self.args), bg=CARD,
                                  fg=MUTED, font=FONTS["small"], anchor="w")
         self._summary.pack(side="left", fill="x", expand=True)
-        for w in (header, self._dot, self._title, self._status, self._chev, self._summary):
+        for w in (header, self._icon, self._title, self._status, self._chev, self._summary):
             w.configure(cursor="hand2")
             w.bind("<Button-1>", self.toggle)
+
+    def _set_icon(self, glyph: str, color: str) -> None:
+        try:
+            self._icon.delete("all")
+            self._icon.create_polygon(
+                rounded_points(0.5, 0.5, 23.5, 23.5, 8), smooth=True, splinesteps=18,
+                fill=mix(color, CARD, 0.78),
+            )
+            self._icon.create_text(12, 12, text=glyph, fill=color, font=FONTS["sym_small"])
+        except tk.TclError:
+            pass
 
     def finish(self, result: str, ok: bool, duration: float) -> None:
         self._result = result
         res = str(result or "")
         if "từ chối" in res:
-            self._dot.configure(fg=YELLOW)
+            self._set_icon("–", YELLOW)
             self._status.configure(text="đã từ chối", fg=YELLOW)
         elif ok:
-            self._dot.configure(fg=GREEN)
+            self._set_icon("✓", GREEN)
             self._status.configure(text="✓ " + fmt_secs(duration), fg=GREEN)
         else:
-            self._dot.configure(fg=RED)
+            self._set_icon("✗", RED)
             self._status.configure(text="✗ " + fmt_secs(duration), fg=RED)
 
     def toggle(self, _e=None) -> None:
@@ -166,14 +196,14 @@ class ReasoningCard(tk.Frame):
 
         header = tk.Frame(self, bg=CARD)
         header.pack(fill="x")
-        self._dot = tk.Label(header, text="✦", bg=CARD, fg=ACCENT, font=FONTS["tiny"], padx=8)
-        self._dot.pack(side="left", pady=8)
-        self._title = tk.Label(header, text="Suy nghĩ", bg=CARD, fg=MUTED,
+        self._dot = icon_tile(header, CARD, "✦", ACCENT, 22)
+        self._dot.pack(side="left", padx=(9, 0), pady=6)
+        self._title = tk.Label(header, text="Suy nghĩ của Dyllo", bg=CARD, fg=MUTED,
                                font=FONTS["small_bold"])
-        self._title.pack(side="left")
+        self._title.pack(side="left", padx=(8, 0))
         self._chev = tk.Label(header, text="▸", bg=CARD, fg=DIM, font=FONTS["small"], padx=8)
         self._chev.pack(side="right")
-        self._summary = tk.Label(header, text=short(text, 70), bg=CARD, fg=DIM,
+        self._summary = tk.Label(header, text=short(text, 64), bg=CARD, fg=DIM,
                                  font=FONTS["small"], anchor="w")
         self._summary.pack(side="left", fill="x", expand=True, padx=(8, 0))
         for w in (header, self._dot, self._title, self._chev, self._summary):

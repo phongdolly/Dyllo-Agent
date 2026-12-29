@@ -16,11 +16,12 @@ from tkinter import filedialog
 
 import dyllo
 from dyllo_cards import ConfirmDialog, PromptDialog, ReasoningCard, ToolCard
+from dyllo_panel import WorkspacePanel
 from dyllo_theme import (
-    ACCENT, ACCENT_DARK, ACCENT_HOVER, BG, BORDER, BTN_DARK, BTN_DARK_HOVER,
-    CARD, CARD_HOVER, CHIP_BG, DIM, ERR_BG, FONTS, GREEN, MUTED, RED, SIDEBAR,
-    TEXT, USER_BG, YELLOW, attach_hover_click, fmt_dur, fmt_tokens, init_style,
-    rel_time, rounded_points, setup_fonts, short,
+    ACCENT, ACCENT_DARK, ACCENT_HOVER, BG, BLUE, BORDER, BTN_DARK, BTN_DARK_HOVER,
+    CARD, CARD_HOVER, CHIP_BG, CODE_BG, DIM, ERR_BG, FONTS, GREEN, MUTED, PINK, RED,
+    SIDEBAR, TEXT, USER_BG, YELLOW, attach_hover_click, fmt_dur, fmt_tokens,
+    init_style, mix, rel_time, rounded_points, setup_fonts, short,
 )
 from dyllo_widgets import MarkdownView, RoundedButton, ScrollFrame
 
@@ -100,14 +101,16 @@ class DylloApp:
         self._input_lines = 1
         self.welcome = None
         self._search_active = False
+        self.panel = None
+        self.panel_visible = False
 
         setup_fonts()
         root.title(f"Dyllo {dyllo.VERSION}")
         root.configure(bg=BG)
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
-        w, h = min(1220, max(900, sw - 80)), min(820, max(600, sh - 80))
+        w, h = min(1380, max(1020, sw - 60)), min(860, max(620, sh - 80))
         root.geometry(f"{w}x{h}+{max(0, (sw - w) // 2)}+{max(0, (sh - h) // 2 - 10)}")
-        root.minsize(900, 600)
+        root.minsize(980, 620)
         init_style(root)
         self.auto_var = tk.BooleanVar(master=root, value=False)
 
@@ -117,11 +120,17 @@ class DylloApp:
         root.bind_all("<MouseWheel>", self._on_mousewheel)
         root.bind("<Control-n>", lambda e: (self._new_chat(), "break")[1])
         root.bind("<Control-f>", self._focus_search)
+        root.bind("<Control-b>", lambda e: (self._toggle_sidebar(), "break")[1])
+        root.bind("<Control-Shift-e>", lambda e: (self._toggle_panel(), "break")[1])
+        root.bind("<Control-Shift-E>", lambda e: (self._toggle_panel(), "break")[1])
+        root.bind("<Control-comma>", lambda e: (self._open_settings(), "break")[1])
 
         if self.chats:
             self._select_chat(self.chats[0]["id"])
         else:
             self._new_chat()
+        if w >= 1100:
+            self._show_panel("files")
         self.root.after(60, self._poll)
         self.root.after(180, self._tick)
         self.root.after(150, lambda: self._apply_wrap_widths())
@@ -138,38 +147,48 @@ class DylloApp:
         self.main = tk.Frame(self.root, bg=BG)
         self.main.pack(side="left", fill="both", expand=True)
         self._build_topbar()
+        self.body = tk.Frame(self.main, bg=BG)
+        self.body.pack(fill="both", expand=True)
+        self.chat_area = tk.Frame(self.body, bg=BG)
+        self.chat_area.pack(side="left", fill="both", expand=True)
         self._build_composer()
         self._build_chat()
+        self.panel = WorkspacePanel(self.body, self)
 
     # ------------------------------------------------------------ thanh bên
 
     def _build_sidebar(self) -> None:
-        self.sidebar = tk.Frame(self.root, bg=SIDEBAR, width=272)
+        self.sidebar = tk.Frame(self.root, bg=SIDEBAR, width=276)
         self.sidebar.pack(side="left", fill="y")
         self.sidebar.pack_propagate(False)
+        tk.Frame(self.sidebar, bg=BORDER, width=1).pack(side="right", fill="y")
 
         head = tk.Frame(self.sidebar, bg=SIDEBAR)
-        head.pack(fill="x", padx=16, pady=(16, 12))
-        mark = tk.Canvas(head, width=30, height=30, bg=SIDEBAR, highlightthickness=0, bd=0)
+        head.pack(fill="x", padx=16, pady=(18, 14))
+        mark = tk.Canvas(head, width=34, height=34, bg=SIDEBAR, highlightthickness=0, bd=0)
         mark.pack(side="left")
-        mark.create_polygon(rounded_points(1, 1, 29, 29, 9), smooth=True, splinesteps=20, fill=ACCENT)
-        mark.create_text(15, 15, text="D", fill="#1a102e", font=FONTS["ui_bold"])
-        tk.Label(head, text="Dyllo", bg=SIDEBAR, fg=TEXT, font=FONTS["title"]).pack(side="left", padx=(9, 0))
-        tk.Label(head, text="v" + dyllo.VERSION, bg=SIDEBAR, fg=DIM,
-                 font=FONTS["tiny"]).pack(side="left", padx=(6, 0), pady=(4, 0))
+        mark.create_polygon(rounded_points(1, 1, 33, 33, 10), smooth=True, splinesteps=20, fill=ACCENT_DARK)
+        mark.create_polygon(rounded_points(1, 1, 33, 27, 10), smooth=True, splinesteps=20, fill=ACCENT)
+        mark.create_text(17, 16, text="D", fill="#1a102e", font=FONTS["brand"])
+        brand = tk.Frame(head, bg=SIDEBAR)
+        brand.pack(side="left", padx=(10, 0))
+        tk.Label(brand, text="Dyllo", bg=SIDEBAR, fg=TEXT, font=FONTS["brand"], anchor="w").pack(anchor="w")
+        tk.Label(brand, text="AI coding agent", bg=SIDEBAR, fg=DIM, font=FONTS["tiny"], anchor="w").pack(anchor="w")
+        tk.Label(head, text="v" + dyllo.VERSION, bg=SIDEBAR, fg=DIM, font=FONTS["tiny"]).pack(side="right", pady=(2, 0))
 
         RoundedButton(self.sidebar, "＋  Cuộc trò chuyện mới", self._new_chat, bg=ACCENT,
                       fg="#1a102e", hover=ACCENT_HOVER, font_key="small_bold",
-                      padx=14, pady=8, radius=10).pack(anchor="w", padx=16, pady=(0, 6))
-        self._sidebar_action("▸  Mở thư mục làm việc…", self._change_dir)
+                      padx=38, pady=9, radius=10).pack(anchor="w", padx=16, pady=(0, 8))
+        self._sidebar_action("▤  Mở thư mục làm việc…", self._change_dir)
 
         sf = tk.Frame(self.sidebar, bg=BORDER)
         sf.pack(fill="x", padx=16, pady=(8, 8))
         sin = tk.Frame(sf, bg=CARD)
         sin.pack(fill="x", padx=1, pady=1)
+        tk.Label(sin, text="⌕", bg=CARD, fg=DIM, font=FONTS["sym"]).pack(side="left", padx=(9, 2))
         self.search_box = tk.Entry(sin, bg=CARD, fg=TEXT, insertbackground=ACCENT, relief="flat",
                                    bd=0, highlightthickness=0, font=FONTS["small"], width=20)
-        self.search_box.pack(fill="x", padx=9, pady=7)
+        self.search_box.pack(side="left", fill="x", expand=True, padx=(0, 8), pady=7)
         self._set_search_placeholder()
         self.search_box.bind("<FocusIn>", self._on_search_focus_in)
         self.search_box.bind("<FocusOut>", self._on_search_focus_out)
@@ -177,10 +196,14 @@ class DylloApp:
 
         bottom = tk.Frame(self.sidebar, bg=SIDEBAR)
         bottom.pack(side="bottom", fill="x")
-        tk.Frame(bottom, bg=BORDER, height=1).pack(fill="x", padx=14, pady=(4, 6))
-        self.tokens_lbl = tk.Label(bottom, text="Token: 0 vào · 0 ra", bg=SIDEBAR, fg=DIM,
-                                   font=FONTS["tiny"], anchor="w", padx=16)
-        self.tokens_lbl.pack(fill="x", pady=(0, 4))
+        tk.Frame(bottom, bg=BORDER, height=1).pack(fill="x", padx=14, pady=(4, 8))
+        card = tk.Frame(bottom, bg=CARD)
+        card.pack(fill="x", padx=14, pady=(0, 8))
+        tk.Label(card, text="TOKEN ĐÃ DÙNG", bg=CARD, fg=DIM, font=FONTS["tiny"],
+                 anchor="w").pack(fill="x", padx=10, pady=(7, 0))
+        self.tokens_lbl = tk.Label(card, text="0 vào · 0 ra", bg=CARD, fg=TEXT,
+                                   font=FONTS["small_bold"], anchor="w")
+        self.tokens_lbl.pack(fill="x", padx=10, pady=(1, 8))
         self._sidebar_action("⚙  Cài đặt", self._open_settings, parent=bottom, pady=(0, 8))
 
         self.sidebar_scroll = ScrollFrame(self.sidebar, SIDEBAR)
@@ -272,12 +295,12 @@ class DylloApp:
     def _update_tokens_label(self) -> None:
         tin = int(self.chat.get("tokens_in") or 0) if self.chat else 0
         tout = int(self.chat.get("tokens_out") or 0) if self.chat else 0
-        self.tokens_lbl.configure(text=f"Token: {fmt_tokens(tin)} vào · {fmt_tokens(tout)} ra")
+        self.tokens_lbl.configure(text=f"{fmt_tokens(tin)} vào · {fmt_tokens(tout)} ra")
 
     # ------------------------------------------------------------ thanh trên
 
     def _build_topbar(self) -> None:
-        top = tk.Frame(self.main, bg=BG, height=56)
+        top = tk.Frame(self.main, bg=BG, height=58)
         top.pack(fill="x")
         top.pack_propagate(False)
 
@@ -295,6 +318,9 @@ class DylloApp:
         self.project_btn.bind("<Enter>", lambda e: self.project_btn.configure(bg=CARD_HOVER))
         self.project_btn.bind("<Leave>", lambda e: self.project_btn.configure(bg=CARD))
 
+        self.title_lbl = tk.Label(top, text="", bg=BG, fg=MUTED, font=FONTS["small"], anchor="w")
+        self.title_lbl.pack(side="left", padx=(14, 8))
+
         self.gear_btn = tk.Label(top, text="⚙", bg=BG, fg=MUTED, font=FONTS["icon"],
                                  cursor="hand2", padx=10)
         self.gear_btn.pack(side="right", padx=(0, 14))
@@ -302,25 +328,30 @@ class DylloApp:
         self.gear_btn.bind("<Enter>", lambda e: self.gear_btn.configure(fg=TEXT))
         self.gear_btn.bind("<Leave>", lambda e: self.gear_btn.configure(fg=MUTED))
 
-        self.model_mb = tk.Menubutton(
-            top, text="", bg=BG, fg=MUTED, activebackground=CARD, activeforeground=TEXT,
-            font=FONTS["small"], bd=0, highlightthickness=0, cursor="hand2", padx=10, pady=6,
-        )
-        self.model_menu = tk.Menu(
-            self.model_mb, tearoff=0, bg=CARD, fg=TEXT, activebackground=ACCENT_DARK,
-            activeforeground="#ffffff", disabledforeground=DIM, bd=0,
-            activeborderwidth=0, font=FONTS["small"],
-        )
-        self.model_mb.configure(menu=self.model_menu)
-        self.model_mb.pack(side="right", padx=(0, 4))
+        self.files_btn = tk.Label(top, text="▤  Tệp", bg=CARD, fg=MUTED, font=FONTS["small_bold"],
+                                  padx=12, pady=6, cursor="hand2")
+        self.files_btn.pack(side="right", padx=(0, 6))
+        self.files_btn.bind("<Button-1>", lambda e: self._toggle_panel())
+        self.files_btn.bind("<Enter>", lambda e: self.files_btn.configure(bg=CARD_HOVER))
+        self.files_btn.bind("<Leave>", lambda e: self._style_panel_btn())
 
+        tk.Frame(self.main, bg=BORDER, height=1).pack(fill="x")
         self._update_dir_label()
-        self._update_model_label()
+        self._update_title_label()
+
+    def _update_title_label(self) -> None:
+        try:
+            title = ""
+            if self.chat is not None and self.chat.get("items"):
+                title = short(str(self.chat.get("title") or ""), 46)
+            self.title_lbl.configure(text=title)
+        except (AttributeError, tk.TclError):
+            pass
 
     def _update_model_label(self) -> None:
         cur = self.cfg.get("model") or ""
-        text = "Model: " + (short_model(cur) if cur else "chưa chọn")
-        self.model_mb.configure(text=text + "  ▾")
+        name = short_model(cur) if cur else "chọn model"
+        self.model_mb.configure(text="✦ " + name + "  ▾")
         self._update_model_menu()
 
     def _update_model_menu(self) -> None:
@@ -352,19 +383,19 @@ class DylloApp:
     # ------------------------------------------------------------ ô nhập
 
     def _build_composer(self) -> None:
-        outer = tk.Frame(self.main, bg=BG)
+        outer = tk.Frame(self.chat_area, bg=BG)
         outer.pack(fill="x", side="bottom")
         self.composer_col = tk.Frame(outer, bg=BG)
         self.composer_col.pack(fill="x", padx=26, pady=(4, 14))
-        border = tk.Frame(self.composer_col, bg=BORDER)
-        border.pack(fill="x")
-        box = tk.Frame(border, bg=CARD)
+        self.composer_border = tk.Frame(self.composer_col, bg=BORDER)
+        self.composer_border.pack(fill="x")
+        box = tk.Frame(self.composer_border, bg=CARD)
         box.pack(fill="both", expand=True, padx=1, pady=1)
 
         self.input = tk.Text(
             box, height=2, wrap="word", bg=CARD, fg=TEXT, insertbackground=ACCENT,
             insertwidth=2, relief="flat", bd=0, highlightthickness=0, font=FONTS["ui"],
-            padx=12, pady=10, undo=True, width=30,
+            padx=14, pady=12, undo=True, width=30,
         )
         self.input.pack(fill="x")
         self.placeholder = tk.Label(self.input, text="Nhắn việc bạn muốn Dyllo làm…",
@@ -373,26 +404,53 @@ class DylloApp:
         self.input.bind("<Return>", self._on_return)
         self.input.bind("<KeyRelease>", self._on_input_change)
         self.input.bind("<<Paste>>", lambda e: self.root.after(15, self._on_input_change))
-        self.input.bind("<FocusIn>", lambda e: self._update_placeholder())
-        self.input.bind("<FocusOut>", lambda e: self._update_placeholder())
+        self.input.bind("<FocusIn>", self._on_input_focus_in)
+        self.input.bind("<FocusOut>", self._on_input_focus_out)
         self._update_placeholder()
 
         ctrl = tk.Frame(box, bg=CARD)
         ctrl.pack(fill="x", padx=10, pady=(0, 8))
         left = tk.Frame(ctrl, bg=CARD)
         left.pack(side="left")
+        self.model_mb = tk.Menubutton(
+            left, text="", bg=CHIP_BG, fg=ACCENT, activebackground=CARD_HOVER,
+            activeforeground=TEXT, font=FONTS["small_bold"], bd=0, highlightthickness=0,
+            cursor="hand2", padx=10, pady=4,
+        )
+        self.model_menu = tk.Menu(
+            self.model_mb, tearoff=0, bg=CARD, fg=TEXT, activebackground=ACCENT_DARK,
+            activeforeground="#ffffff", disabledforeground=DIM, bd=0,
+            activeborderwidth=0, font=FONTS["small"],
+        )
+        self.model_mb.configure(menu=self.model_menu)
+        self.model_mb.pack(side="left")
+        self._update_model_label()
         tk.Checkbutton(left, text="Tự chạy lệnh", variable=self.auto_var, bg=CARD, fg=MUTED,
                        activebackground=CARD, activeforeground=TEXT, selectcolor="#2a2240",
                        font=FONTS["small"], bd=0, highlightthickness=0,
-                       cursor="hand2").pack(side="left")
+                       cursor="hand2").pack(side="left", padx=(10, 0))
         tk.Label(left, text="Enter để gửi · Shift+Enter xuống dòng", bg=CARD, fg=DIM,
-                 font=FONTS["tiny"]).pack(side="left", padx=(12, 0))
+                 font=FONTS["tiny"]).pack(side="left", padx=(10, 0))
         right = tk.Frame(ctrl, bg=CARD)
         right.pack(side="right")
         self.send_btn = RoundedButton(right, "↑", self._send, bg=ACCENT, fg="#1a102e",
                                       hover=ACCENT_HOVER, font_key="send", padx=12, pady=5,
                                       radius=16)
         self.send_btn.pack(side="right")
+
+    def _on_input_focus_in(self, _e=None) -> None:
+        try:
+            self.composer_border.configure(bg=ACCENT_DARK)
+        except tk.TclError:
+            pass
+        self._update_placeholder()
+
+    def _on_input_focus_out(self, _e=None) -> None:
+        try:
+            self.composer_border.configure(bg=BORDER)
+        except tk.TclError:
+            pass
+        self._update_placeholder()
 
     def _on_return(self, event=None):
         if event is not None and (event.state & 0x0001):
@@ -411,7 +469,7 @@ class DylloApp:
         except tk.TclError:
             return
         if empty:
-            self.placeholder.place(x=14, y=11)
+            self.placeholder.place(x=16, y=13)
         else:
             self.placeholder.place_forget()
 
@@ -441,7 +499,7 @@ class DylloApp:
     # ------------------------------------------------------------ vùng chat
 
     def _build_chat(self) -> None:
-        self.chat_scroll = ScrollFrame(self.main, BG)
+        self.chat_scroll = ScrollFrame(self.chat_area, BG)
         self.chat_scroll.pack(fill="both", expand=True)
         self.chat_inner = self.chat_scroll.inner
         self.chat_col = tk.Frame(self.chat_inner, bg=BG)
@@ -509,7 +567,51 @@ class DylloApp:
         if self.busy or self._turn is not None:
             self.chat_scroll.scroll_to_bottom()
 
-    # ------------------------------------------------------------ hiển thị chat
+    # ------------------------------------------------------------ bảng bên phải
+
+    def _show_panel(self, tab: str | None = None) -> None:
+        if self.panel is None:
+            return
+        want = tab or (self.panel.tab if self.panel_visible else "files")
+        self.panel.set_tab(want)
+        if not self.panel_visible:
+            self.panel_visible = True
+            self.panel.pack(side="right", fill="y", before=self.chat_area)
+        self._style_panel_btn()
+        self.root.after(80, self._apply_wrap_widths)
+
+    def _hide_panel(self) -> None:
+        if self.panel is not None and self.panel_visible:
+            self.panel.pack_forget()
+        self.panel_visible = False
+        self._style_panel_btn()
+        self.root.after(80, self._apply_wrap_widths)
+
+    def _toggle_panel(self, tab: str | None = None) -> None:
+        if self.panel_visible and tab is None:
+            self._hide_panel()
+        else:
+            self._show_panel(tab)
+
+    def _style_panel_btn(self) -> None:
+        try:
+            if self.panel_visible:
+                self.files_btn.configure(bg=CHIP_BG, fg=ACCENT)
+            else:
+                self.files_btn.configure(bg=CARD, fg=MUTED)
+        except (AttributeError, tk.TclError):
+            pass
+
+    def _refresh_panel(self, tab: str | None = None) -> None:
+        if self.panel is None or not self.panel_visible:
+            return
+        try:
+            if tab:
+                self.panel.set_tab(tab)
+            else:
+                self.panel.refresh()
+        except tk.TclError:
+            pass
 
     def _render_chat(self, chat: dict) -> None:
         self._turn = None
@@ -569,50 +671,87 @@ class DylloApp:
     # ------------------------------------------------------------ màn hình chào
 
     def _build_welcome(self) -> None:
-        cw = self._content_width()
         w = tk.Frame(self.chat_col, bg=BG)
-        w.pack(fill="x", pady=(34, 10))
+        w.pack(fill="x", pady=(20, 10))
         self.welcome = w
-        tk.Label(w, text="Chào bạn, tôi là Dyllo.", bg=BG, fg=TEXT,
-                 font=FONTS["h1"], anchor="w").pack(fill="x")
-        folder = self.workdir.name or str(self.workdir)
-        sub = tk.Label(
-            w,
-            text=f"Tôi làm việc trong thư mục {folder}. Nhắn việc bạn muốn làm, hoặc chọn một gợi ý bên dưới.",
-            bg=BG, fg=MUTED, font=FONTS["ui"], justify="left", anchor="w",
-            wraplength=max(300, cw),
-        )
-        sub.pack(fill="x", pady=(6, 22))
-        self._wrap_labels.append((sub, 1.0))
+        hero = tk.Canvas(w, height=152, bg=BG, highlightthickness=0, bd=0)
+        hero.pack(fill="x")
+        self._draw_hero(hero, max(320, self._content_width()), 152)
+        hero.bind("<Configure>", lambda e, c=hero: self._draw_hero(c, e.width, 152))
+        tk.Label(w, text="GỢI Ý BẮT ĐẦU", bg=BG, fg=DIM, font=FONTS["tiny"],
+                 anchor="w").pack(fill="x", pady=(18, 8))
         grid = tk.Frame(w, bg=BG)
         grid.pack(fill="x")
         grid.columnconfigure(0, weight=1, uniform="sug")
         grid.columnconfigure(1, weight=1, uniform="sug")
         suggestions = [
             ("Tóm tắt thư mục này", "Liệt kê tệp và cho biết thư mục này làm gì.",
-             "Liệt kê các tệp trong thư mục này và cho tôi biết thư mục này làm gì."),
-            ("Tạo trang web đầu tiên", "Làm một trang giới thiệu bản thân bằng HTML, CSS.",
-             "Tạo một trang web giới thiệu bản thân đơn giản bằng HTML và CSS trong thư mục này."),
+             "Liệt kê các tệp trong thư mục này và cho tôi biết thư mục này làm gì.",
+             "▤", BLUE),
+            ("Tạo trang web đầu tiên", "Làm trang giới thiệu bản thân bằng HTML, CSS.",
+             "Tạo một trang web giới thiệu bản thân đơn giản bằng HTML và CSS trong thư mục này.",
+             "◈", PINK),
             ("Sửa lỗi trong dự án", "Tìm lỗi và sửa gọn, ít thay đổi.",
-             "Tìm và sửa lỗi trong dự án này. Sửa ít và gọn thôi."),
+             "Tìm và sửa lỗi trong dự án này. Sửa ít và gọn thôi.",
+             "✎", YELLOW),
             ("Viết script Python", "Viết một script nhỏ rồi chạy thử.",
-             "Viết một script Python đơn giản trong thư mục này rồi chạy thử."),
+             "Viết một script Python đơn giản trong thư mục này rồi chạy thử.",
+             "▶", GREEN),
+            ("Giải thích mã nguồn", "Đọc một tệp và giải thích nó làm gì.",
+             "Đọc các tệp mã nguồn trong thư mục này và giải thích ngắn gọn chúng làm gì.",
+             "⌕", GREEN),
+            ("Viết README cho dự án", "Tạo README dễ đọc cho dự án.",
+             "Viết một README ngắn gọn, dễ đọc cho dự án trong thư mục này.",
+             "★", ACCENT),
         ]
-        for i, (title, desc, prompt) in enumerate(suggestions):
-            card = self._suggestion_card(grid, title, desc, prompt)
+        for i, (title, desc, prompt, glyph, color) in enumerate(suggestions):
+            card = self._suggestion_card(grid, title, desc, prompt, glyph, color)
             card.grid(row=i // 2, column=i % 2, sticky="nsew",
                       padx=(0 if i % 2 == 0 else 6, 6 if i % 2 == 0 else 0),
                       pady=(0, 10))
 
-    def _suggestion_card(self, parent: tk.Misc, title: str, desc: str, prompt: str) -> tk.Frame:
+    def _draw_hero(self, canvas: tk.Canvas, w: int, h: int) -> None:
+        try:
+            canvas.delete("all")
+        except tk.TclError:
+            return
+        w = max(60, int(w))
+        h = max(60, int(h))
+        top_c = "#221a44"
+        for y in range(h):
+            canvas.create_line(0, y, w, y, fill=mix(top_c, BG, y / max(1, h - 1)))
+        cx, cy = w - 110, 20
+        for r, col in ((110, "#2a2152"), (74, "#33285f"), (44, "#3d2f72")):
+            canvas.create_oval(cx - r, cy - r, cx + r, cy + r, outline=col, width=1)
+        canvas.create_polygon(rounded_points(0.5, 0.5, w - 0.5, h - 0.5, 16),
+                              smooth=True, splinesteps=28, fill="", outline=BORDER)
+        canvas.create_text(24, 40, text="✦", fill=ACCENT, font=FONTS["h1"], anchor="w")
+        canvas.create_text(24, 78, text="Chào bạn, tôi là Dyllo.", fill=TEXT,
+                           font=FONTS["hero"], anchor="w")
+        folder = self.workdir.name or str(self.workdir)
+        canvas.create_text(
+            24, 112,
+            text=f"Tôi làm việc trong thư mục {folder}. Nhắn việc bạn muốn làm, hoặc chọn một gợi ý bên dưới.",
+            fill=MUTED, font=FONTS["ui"], anchor="w", width=max(200, w - 160), justify="left",
+        )
+
+    def _suggestion_card(self, parent: tk.Misc, title: str, desc: str, prompt: str,
+                         glyph: str = "✦", color: str = ACCENT) -> tk.Frame:
         card = tk.Frame(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
         inner = tk.Frame(card, bg=CARD)
         inner.pack(fill="both", expand=True, padx=14, pady=12)
-        tk.Label(inner, text=title, bg=CARD, fg=TEXT, font=FONTS["ui_bold"],
-                 anchor="w").pack(fill="x")
+        top = tk.Frame(inner, bg=CARD)
+        top.pack(fill="x")
+        tile = tk.Canvas(top, width=28, height=28, bg=CARD, highlightthickness=0, bd=0)
+        tile.pack(side="left")
+        tile.create_polygon(rounded_points(1, 1, 27, 27, 9), smooth=True, splinesteps=18,
+                            fill=mix(color, CARD, 0.78))
+        tile.create_text(14, 14, text=glyph, fill=color, font=FONTS["sym_small"])
+        tk.Label(top, text=title, bg=CARD, fg=TEXT, font=FONTS["ui_bold"],
+                 anchor="w").pack(side="left", padx=(10, 0))
         d = tk.Label(inner, text=desc, bg=CARD, fg=MUTED, font=FONTS["small"],
                      justify="left", anchor="w", wraplength=300)
-        d.pack(fill="x", pady=(4, 0))
+        d.pack(fill="x", pady=(8, 0))
         self._wrap_labels.append((d, 0.4))
         attach_hover_click(card, CARD, CARD_HOVER, lambda: self._use_suggestion(prompt))
         return card
@@ -671,10 +810,57 @@ class DylloApp:
 
     def _add_markdown(self, text: str) -> None:
         body = self._ensure_body()
-        view = MarkdownView(body, text, self._content_width() - 6)
-        view.pack(anchor="w", pady=(0, 6))
+        wrap = tk.Frame(body, bg=BG)
+        wrap.pack(fill="x", pady=(2, 2))
+        head = tk.Frame(wrap, bg=BG)
+        head.pack(fill="x", pady=(0, 5))
+        badge = tk.Canvas(head, width=20, height=20, bg=BG, highlightthickness=0, bd=0)
+        badge.pack(side="left")
+        badge.create_polygon(rounded_points(0.5, 0.5, 19.5, 19.5, 6), smooth=True,
+                             splinesteps=16, fill=ACCENT)
+        badge.create_text(10, 10, text="D", fill="#1a102e", font=FONTS["small_bold"])
+        tk.Label(head, text="Dyllo", bg=BG, fg=ACCENT, font=FONTS["small_bold"]).pack(
+            side="left", padx=(7, 0))
+        view = MarkdownView(wrap, text, self._content_width() - 6)
+        view.pack(anchor="w")
         self._md_views.append(view)
+        self._add_msg_actions(wrap, text)
         self.scroll_bottom_soon()
+
+    def _add_msg_actions(self, parent: tk.Misc, text: str) -> None:
+        row = tk.Frame(parent, bg=BG)
+        row.pack(anchor="w", pady=(3, 8))
+        btn = tk.Label(row, text="Sao chép", bg=BG, fg=DIM, font=FONTS["tiny"],
+                       cursor="hand2", padx=4, pady=2)
+        btn.pack(side="left")
+
+        def copy(_e=None) -> None:
+            try:
+                self.root.clipboard_clear()
+                self.root.clipboard_append(text)
+            except tk.TclError:
+                return
+            btn.configure(text="✓ Đã chép", fg=GREEN)
+
+            def reset() -> None:
+                try:
+                    if btn.winfo_exists():
+                        btn.configure(text="Sao chép", fg=DIM)
+                except tk.TclError:
+                    pass
+
+            try:
+                row.after(1400, reset)
+            except tk.TclError:
+                pass
+
+        def leave(_e=None) -> None:
+            if "Đã chép" not in str(btn.cget("text")):
+                btn.configure(fg=DIM)
+
+        btn.bind("<Button-1>", copy)
+        btn.bind("<Enter>", lambda e: btn.configure(fg=ACCENT))
+        btn.bind("<Leave>", leave)
 
     def _add_reasoning(self, text: str) -> None:
         body = self._ensure_body()
@@ -699,10 +885,13 @@ class DylloApp:
 
     def _add_error(self, text: str) -> None:
         body = self._ensure_body()
-        lbl = tk.Label(body, text="Lỗi: " + text, bg=ERR_BG, fg=RED, font=FONTS["small"],
-                       justify="left", anchor="w", padx=12, pady=8,
-                       wraplength=max(200, self._content_width() - 30))
-        lbl.pack(fill="x", pady=(0, 8))
+        wrap = tk.Frame(body, bg=ERR_BG)
+        wrap.pack(fill="x", pady=(0, 8))
+        tk.Frame(wrap, bg=RED, width=3).pack(side="left", fill="y")
+        lbl = tk.Label(wrap, text="Lỗi: " + text, bg=ERR_BG, fg=RED, font=FONTS["small"],
+                       justify="left", anchor="w", padx=10, pady=8,
+                       wraplength=max(200, self._content_width() - 40))
+        lbl.pack(side="left", fill="x", expand=True)
         self._error_labels.append(lbl)
         self._wrap_labels.append((lbl, 1.0))
         self.scroll_bottom_soon()
@@ -713,10 +902,13 @@ class DylloApp:
             return
         shown = ", ".join(names[:3]) + (f" và {len(names) - 3} tệp khác" if len(names) > 3 else "")
         body = self._ensure_body()
-        chip = tk.Frame(body, bg=CHIP_BG)
-        chip.pack(anchor="w", pady=(0, 8))
-        tk.Label(chip, text="✎  " + shown, bg=CHIP_BG, fg=ACCENT, font=FONTS["small"],
-                 padx=10, pady=5).pack()
+        chip = tk.Frame(body, bg=CHIP_BG, cursor="hand2")
+        chip.pack(anchor="w", pady=(0, 10))
+        tk.Label(chip, text=f"✎  Đã sửa {len(names)} tệp: {shown}", bg=CHIP_BG, fg=ACCENT,
+                 font=FONTS["small"], padx=10, pady=6).pack(side="left")
+        tk.Label(chip, text="Xem thay đổi →", bg=CHIP_BG, fg=TEXT, font=FONTS["small_bold"],
+                 padx=10, pady=6).pack(side="left")
+        attach_hover_click(chip, CHIP_BG, "#2c2450", lambda: self._show_panel("changes"))
         self.scroll_bottom_soon()
 
     # ------------------------------------------------------------ gửi và nhận
@@ -746,6 +938,7 @@ class DylloApp:
             self._hide_welcome()
             one = " ".join(text.split())
             chat["title"] = (one[:42] + "…") if len(one) > 42 else one
+            self._update_title_label()
         chat["project"] = str(self.workdir)
         chat.setdefault("messages", [])
         chat["updated"] = time.time()
@@ -923,6 +1116,7 @@ class DylloApp:
             self._add_changed_chip(changed)
         self._save_chat(chat)
         self._update_tokens_label()
+        self._refresh_panel()
         self._turn = None
         self._turn_body = None
         self._turn_status = None
@@ -1085,9 +1279,11 @@ class DylloApp:
         self.chat = target
         self.workdir = Path(str(target.get("project") or str(Path.home())))
         self._update_dir_label()
+        self._update_title_label()
         self._update_tokens_label()
         self._render_chat(target)
         self._refresh_sidebar()
+        self._refresh_panel()
         self._update_placeholder()
 
     def _new_chat(self) -> None:
@@ -1104,9 +1300,11 @@ class DylloApp:
         }
         self.chat = chat
         self._update_dir_label()
+        self._update_title_label()
         self._update_tokens_label()
         self._render_chat(chat)
         self._refresh_sidebar()
+        self._refresh_panel()
         self._update_placeholder()
         self.input.focus_set()
 
@@ -1125,6 +1323,7 @@ class DylloApp:
         else:
             self._new_chat()
         self._refresh_sidebar()
+        self._refresh_panel("files")
 
     def _show_chat_menu(self, chat: dict, x: int, y: int) -> None:
         m = tk.Menu(self.root, tearoff=0, bg=CARD, fg=TEXT, activebackground=ACCENT_DARK,
@@ -1144,6 +1343,7 @@ class DylloApp:
         if new and new.strip():
             chat["title"] = new.strip()[:80]
             self._save_chat(chat)
+            self._update_title_label()
             self._refresh_sidebar()
 
     def _delete_chat(self, chat: dict) -> None:
