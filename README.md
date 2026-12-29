@@ -14,6 +14,7 @@ Dyllo Agent có thể:
 - Sửa mã xong thì tự xem lại thay đổi (`review_changes`), tự chạy kiểm tra (`run_checks`: build, kiểm kiểu, lint hoặc test) và thử lại khi kiểm tra lỗi
 - Luật tự động trước hoặc sau mỗi thao tác, đọc từ tệp cấu hình `rules.json` (xem mục “Luật tự động” bên dưới)
 - Đọc luồng chat khác: `list_chats` để xem danh sách, `read_chat` để đọc nội dung một cuộc trò chuyện đã lưu
+- Tạo tài liệu: Word `.docx` (`create_document`), Excel `.xlsx` (`create_spreadsheet`), PDF (`create_pdf`) và slide PowerPoint `.pptx` (`create_slides`), có khung xem trước ngay trong app
 
 ## Luật tự động (`rules.json`)
 
@@ -81,7 +82,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.12.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.13.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -178,7 +179,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.12.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.13.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

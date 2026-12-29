@@ -12,11 +12,12 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
+mod artifacts;
 mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.12.0";
+const VERSION: &str = "1.13.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -589,6 +590,92 @@ fn tools(_root: &Path) -> Value {
         {
             "type": "function",
             "function": {
+                "name": "create_document",
+                "description": "Create a Word document (.docx) in the working directory. Content uses simple Markdown: '# ' and '## ' headings, '- ' bullets, '1. ' numbered lists, '| a | b |' tables, '**bold**', blank lines between paragraphs. A preview opens in the app automatically.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "File path ending with .docx, relative to the working directory."},
+                        "title": {"type": "string", "description": "Document title (optional)."},
+                        "content": {"type": "string", "description": "Document body in simple Markdown."}
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "create_spreadsheet",
+                "description": "Create an Excel spreadsheet (.xlsx) in the working directory with one or more sheets. Cells can be text, numbers, booleans or formulas starting with = (for example =SUM(B2:B5)). The first row of each sheet is bold. A preview opens in the app automatically.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "File path ending with .xlsx, relative to the working directory."},
+                        "sheets": {
+                            "type": "array",
+                            "description": "Sheets to create.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "name": {"type": "string", "description": "Sheet name."},
+                                    "rows": {"type": "array", "description": "Rows of cells: array of arrays. Each cell is a string, number, boolean or null.", "items": {"type": "array", "items": {}}}
+                                },
+                                "required": ["name", "rows"]
+                            }
+                        }
+                    },
+                    "required": ["path", "sheets"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "create_pdf",
+                "description": "Create a PDF document in the working directory from simple Markdown content (same syntax as create_document: headings, bullets, tables, **bold**). Uses Chrome/Edge on the machine to print the PDF. A preview opens in the app automatically.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "File path ending with .pdf, relative to the working directory."},
+                        "title": {"type": "string", "description": "Document title (optional)."},
+                        "content": {"type": "string", "description": "Document body in simple Markdown."}
+                    },
+                    "required": ["path", "content"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "create_slides",
+                "description": "Create a PowerPoint slide deck (.pptx, 16:9) in the working directory. Each slide has a title and bullet points (or body content). A preview opens in the app automatically.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "File path ending with .pptx, relative to the working directory."},
+                        "title": {"type": "string", "description": "Deck title; shown as the first title slide (optional)."},
+                        "slides": {
+                            "type": "array",
+                            "description": "Slides in order.",
+                            "items": {
+                                "type": "object",
+                                "properties": {
+                                    "title": {"type": "string", "description": "Slide title."},
+                                    "bullets": {"type": "array", "items": {"type": "string"}, "description": "Bullet points."},
+                                    "content": {"type": "string", "description": "Optional body text (simple Markdown) used when bullets is empty."}
+                                },
+                                "required": ["title"]
+                            }
+                        }
+                    },
+                    "required": ["path", "slides"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "list_chats",
                 "description": "List saved chat threads (id, title, message count) so you can read another chat thread with read_chat.",
                 "parameters": {"type": "object", "properties": {}, "required": []}
@@ -1107,7 +1194,7 @@ fn sanitize_history(hist: Vec<Value>) -> Vec<Value> {
 fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
     format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
     )
@@ -2436,6 +2523,66 @@ fn tool_read_chat(state: &AppState, id: &str, limit: i64) -> String {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Tao tai lieu Word/Excel/PDF/slide
+// ---------------------------------------------------------------------------
+
+fn artifact_sidecar(full: &Path) -> PathBuf {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in full.to_string_lossy().as_bytes() {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    config_dir().join("previews").join(format!("{h:016x}.json"))
+}
+
+fn tool_create_artifact(app: Option<&AppHandle>, root: &Path, name: &str, args: &Value) -> String {
+    let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let want_ext = match name {
+        "create_document" => "docx",
+        "create_spreadsheet" => "xlsx",
+        "create_pdf" => "pdf",
+        "create_slides" => "pptx",
+        _ => return "LỖI: công cụ không hỗ trợ".into(),
+    };
+    let mut path = s("path").replace('\\', "/");
+    if path.is_empty() {
+        return "LỖI: thiếu path".into();
+    }
+    let low = path.to_lowercase();
+    if !low.ends_with(&format!(".{want_ext}")) {
+        if Path::new(&path).extension().is_none() {
+            path = format!("{path}.{want_ext}");
+        } else {
+            return format!("LỖI: đường dẫn phải kết thúc bằng .{want_ext}");
+        }
+    }
+    let full = match resolve_for_write(root, &path) {
+        Ok(f) => f,
+        Err(e) => return e,
+    };
+    let sidecar = artifact_sidecar(&full);
+    let res = match name {
+        "create_document" => artifacts::create_docx(&full, &s("title"), args.get("content").and_then(|v| v.as_str()).unwrap_or(""), &sidecar),
+        "create_spreadsheet" => artifacts::create_xlsx(&full, args.get("sheets").cloned().unwrap_or_else(|| json!([])), &sidecar),
+        "create_pdf" => artifacts::create_pdf(&full, &s("title"), args.get("content").and_then(|v| v.as_str()).unwrap_or(""), &sidecar),
+        "create_slides" => artifacts::create_pptx(&full, &s("title"), args.get("slides").cloned().unwrap_or_else(|| json!([])), &sidecar),
+        _ => return "LỖI: công cụ không hỗ trợ".into(),
+    };
+    match res {
+        Ok(summary) => {
+            let rel = full
+                .strip_prefix(root)
+                .map(|r| r.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| path.clone());
+            let size = fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+            emit(app, json!({"type": "artifact", "path": rel, "kind": want_ext, "size": size}));
+            format!("Đã tạo {summary} tại {rel} ({size} bytes). Bản xem trước đã sẵn sàng trong khung xem trước của app.")
+        }
+        Err(e) => e,
+    }
+}
+
 fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
@@ -2448,6 +2595,7 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         ),
         "write_file" => tool_write_file(root, &s("path"), args.get("content").and_then(|v| v.as_str())),
         "replace_in_file" => tool_replace_in_file(root, &s("path"), &s("old_text"), &s("new_text")),
+        "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" => tool_create_artifact(app, root, name, args),
         "run_checks" => tool_run_checks(app, state, root, auto_approve),
         "list_chats" => tool_list_chats(state),
         "read_chat" => tool_read_chat(state, &s("id"), args.get("limit").and_then(|v| v.as_i64()).unwrap_or(30)),
@@ -3138,6 +3286,18 @@ fn list_dir(state: State<'_, AppState>, path: String) -> Result<Vec<Value>, Stri
 }
 
 #[tauri::command]
+fn preview_document(state: State<'_, AppState>, path: String) -> Result<Value, String> {
+    let root = current_root(&state);
+    let full = resolve_in_root(&root, &path)?;
+    if !full.is_file() {
+        return Err("Không tìm thấy tệp".into());
+    }
+    let kind = artifacts::kind_of(&full).ok_or_else(|| "Định dạng này không có khung xem trước.".to_string())?;
+    let html = artifacts::load_preview(&artifact_sidecar(&full))?;
+    Ok(json!({"kind": kind, "html": html}))
+}
+
+#[tauri::command]
 fn read_text_file(state: State<'_, AppState>, path: String) -> Result<Value, String> {
     let root = current_root(&state);
     let target = resolve_in_root(&root, &path)?;
@@ -3664,6 +3824,7 @@ pub fn run() {
             set_root,
             list_dir,
             read_text_file,
+            preview_document,
             send_message,
             stop_agent,
             answer_confirm,

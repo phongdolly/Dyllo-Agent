@@ -41,6 +41,10 @@ const TOOL_META = {
   read_file: { label: 'Đọc tệp', cls: 'i-purple', icon: SVG.fileText },
   write_file: { label: 'Ghi tệp', cls: 'i-green', icon: SVG.edit },
   replace_in_file: { label: 'Sửa tệp', cls: 'i-amber', icon: SVG.replace },
+  create_document: { label: 'Tạo Word', cls: 'i-blue', icon: SVG.fileText },
+  create_spreadsheet: { label: 'Tạo Excel', cls: 'i-green', icon: SVG.data },
+  create_pdf: { label: 'Tạo PDF', cls: 'i-pink', icon: SVG.fileText },
+  create_slides: { label: 'Tạo slide', cls: 'i-amber', icon: SVG.image },
   list_chats: { label: 'Danh sách chat', cls: 'i-blue', icon: SVG.list },
   read_chat: { label: 'Đọc chat khác', cls: 'i-purple', icon: SVG.fileText },
   run_checks: { label: 'Chạy kiểm tra', cls: 'i-green', icon: SVG.check },
@@ -69,7 +73,7 @@ const EXT_GROUPS = {
   data: ['json', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv', 'ini', 'lock'],
   run: ['cmd', 'bat', 'ps1', 'sh', 'bash', 'exe', 'msi'],
   img: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp'],
-  doc: ['md', 'txt', 'rst', 'pdf', 'doc', 'docx', 'log']
+  doc: ['md', 'txt', 'rst', 'pdf', 'doc', 'docx', 'xlsx', 'pptx', 'log']
 };
 
 function extOf(name) {
@@ -375,6 +379,7 @@ function renderSidebar() {
 function argSummary(name, args) {
   args = args || {};
   if (name === 'run_command' || name === 'start_background_command') return String(args.command || '');
+  if (name === 'create_document' || name === 'create_spreadsheet' || name === 'create_pdf' || name === 'create_slides') return String(args.path || '');
   if (name === 'read_chat') return String(args.id || '');
   if (name === 'read_background_output') return String(args.id || '') + (args.wait_seconds ? ' · chờ ' + args.wait_seconds + 's' : '');
   if (name === 'stop_background_command') return String(args.id || '');
@@ -586,9 +591,44 @@ function renderChanges() {
   body.innerHTML = html;
 }
 
+const ARTIFACT_EXTS = ['docx', 'xlsx', 'pptx', 'pdf'];
+function isArtifactPath(path) {
+  const i = String(path || '').lastIndexOf('.');
+  return i > 0 && ARTIFACT_EXTS.includes(String(path).slice(i + 1).toLowerCase());
+}
+
 async function renderPreview() {
   const body = $('#panel-body');
   const path = previewPath;
+  if (isArtifactPath(path)) {
+    body.innerHTML = '<div class="preview"><div class="preview-head">' +
+      '<button class="icon-btn sm" type="button" data-act="back-preview" title="Quay lại">' + SVG.back + '</button>' +
+      '<span class="pname" title="' + esc(path) + '">' + esc(path) + '</span>' +
+      '</div><div class="preview-meta">Đang tải bản xem trước…</div><div class="preview-doc"></div></div>';
+    let res;
+    try {
+      res = await invoke('preview_document', { path });
+    } catch (e) {
+      if (previewPath === path) {
+        const meta = body.querySelector('.preview-meta');
+        if (meta) meta.textContent = String(e && e.message ? e.message : e);
+      }
+      return;
+    }
+    if (previewPath !== path) return;
+    const meta = body.querySelector('.preview-meta');
+    if (meta) meta.textContent = ({ docx: 'Tài liệu Word · xem trước', xlsx: 'Bảng tính Excel · xem trước', pptx: 'Bài trình chiếu · xem trước', pdf: 'Tài liệu PDF · xem trước' })[res.kind] || 'Xem trước';
+    const host = body.querySelector('.preview-doc');
+    if (host) {
+      const frame = document.createElement('iframe');
+      frame.className = 'doc-frame';
+      frame.setAttribute('sandbox', '');
+      frame.srcdoc = res.html || '';
+      host.appendChild(frame);
+    }
+    previewContent = '';
+    return;
+  }
   body.innerHTML = '<div class="preview"><div class="preview-head">' +
     '<button class="icon-btn sm" type="button" data-act="back-preview" title="Quay lại">' + SVG.back + '</button>' +
     '<span class="pname" title="' + esc(path) + '">' + esc(path) + '</span>' +
@@ -659,6 +699,7 @@ function showChangesTab() {
 
 function openPreview(path) {
   previewPath = path;
+  ui.tab = 'files';
   if (!ui.panel) {
     ui.panel = true;
     $('#app').classList.remove('panel-collapsed');
@@ -1125,6 +1166,13 @@ function handleEvent(ev) {
         chat.changes.push({ path: ev.path, added: ev.added || 0, removed: ev.removed || 0 });
       }
       refreshPanelSoon();
+      break;
+    }
+    case 'artifact': {
+      chat.changes = chat.changes || [];
+      if (!chat.changes.find((c) => c.path === ev.path)) chat.changes.push({ path: ev.path, added: 0, removed: 0 });
+      refreshPanelSoon();
+      openPreview(ev.path);
       break;
     }
     case 'route':
