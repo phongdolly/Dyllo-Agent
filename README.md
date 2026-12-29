@@ -41,7 +41,7 @@ Bạn cũng có thể cấu hình bằng biến môi trường thay vì `config.
 
 ## Dùng giao diện cửa sổ (app)
 
-Nhấp đúp tệp `Dyllo.cmd` trong thư mục Dyllo. Một cửa sổ chat sẽ mở ra.
+Nhấp đúp tệp `Dyllo-App.cmd` trong thư mục Dyllo. Một cửa sổ chat sẽ mở ra.
 
 - Nhập việc cần làm vào ô dưới cùng rồi nhấn **Enter** (hoặc nút **Gửi**).
 - **Thư mục...**: chọn thư mục Dyllo được phép đọc và ghi.
@@ -103,7 +103,7 @@ Dyllo/
 ├─ dyllo.py            chương trình chính (dòng lệnh)
 ├─ dyllo_app.py        giao diện cửa sổ (app)
 ├─ dyllo.cmd           chạy dòng lệnh nhanh cho Windows
-├─ Dyllo.cmd           mở app cửa sổ
+├─ Dyllo-App.cmd       mở app cửa sổ
 ├─ config.example.json mẫu cấu hình
 ├─ config.json         cấu hình thật (tự tạo khi setup, đã bị git bỏ qua)
 ├─ .gitignore
