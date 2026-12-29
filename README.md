@@ -16,7 +16,7 @@ Dyllo Agent có thể:
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.6.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.7.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -39,7 +39,7 @@ App cần WebView2. Windows 11 đã có sẵn. Windows 10 thường cũng có; n
 - Danh sách cuộc trò chuyện nhóm theo thư mục. Bấm để mở lại. Bấm chuột phải để **Đổi tên** hoặc **Xoá**.
 - Thẻ **TOKEN ĐÃ DÙNG** hiện số token của cuộc trò chuyện đang mở.
 - **⚙ Cài đặt**: mở cửa sổ nhập Base URL, API Key, model, mức suy luận (`Ctrl+,`).
-- **Mức suy luận**: chọn Mặc định, Tắt, Thấp, Cao hoặc Tối đa. App gửi kèm `reasoning_effort` (`none`, `low`, `high`, `max`) khi gọi API. Mục này chỉ có tác dụng khi API key trên meoai.top đặt chế độ **Chỉ khi client không truyền**; nếu đặt **Ép áp dụng (ghi đè client)** thì meoai.top luôn dùng mức trên dashboard.
+- **Mức suy luận**: bấm nút model ở thanh chat để mở bảng chọn mức ngay trên thanh chat. Bảng có tên mức hiện tại, tên model và thanh trượt 5 nấc: Mặc định, Tắt, Thấp, Cao, Tối đa. Nút model hiện mức đang chọn. Cũng chọn được trong Cài đặt. App gửi kèm `reasoning_effort` (`none`, `low`, `high`, `max`) khi gọi API. Mục này chỉ có tác dụng khi API key trên meoai.top đặt chế độ **Chỉ khi client không truyền**; nếu đặt **Ép áp dụng (ghi đè client)** thì meoai.top luôn dùng mức trên dashboard.
 
 **Thanh trên**
 
@@ -99,7 +99,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.6.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.7.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

@@ -101,6 +101,18 @@ let contextChatId = null;
 let confirmOpen = false;
 let attachments = [];
 const ui = { sidebar: true, panel: true, tab: 'files' };
+const REASON_LEVELS = [
+  { value: '', label: 'Mặc định' },
+  { value: 'none', label: 'Tắt' },
+  { value: 'low', label: 'Thấp' },
+  { value: 'high', label: 'Cao' },
+  { value: 'max', label: 'Tối đa' }
+];
+function reasonIndex(v) {
+  const i = REASON_LEVELS.findIndex((r) => r.value === (v || ''));
+  return i < 0 ? 0 : i;
+}
+function reasonLabel(v) { return REASON_LEVELS[reasonIndex(v)].label; }
 
 const LS_CHATS = 'dyllo.chats.v1';
 const LS_UI = 'dyllo.ui.v1';
@@ -206,7 +218,48 @@ function renderTopbar() {
   const chat = currentChat();
   $('#top-title').textContent = chat ? chat.title : 'Cuộc trò chuyện mới';
   $('#model-name').textContent = settings.model || 'Chưa chọn model';
+  renderReasonUi();
   $('#btn-toggle-panel').classList.toggle('on', ui.panel);
+}
+
+function renderReasonUi() {
+  const idx = reasonIndex(settings.reasoning);
+  const lv = REASON_LEVELS[idx];
+  const key = lv.value || 'default';
+  const title = $('#reason-title');
+  if (title) {
+    title.textContent = lv.label;
+    title.dataset.level = key;
+  }
+  const rm = $('#reason-model');
+  if (rm) rm.textContent = settings.model || 'Chưa chọn model';
+  const slider = $('#reason-slider');
+  if (slider) {
+    slider.value = String(idx);
+    slider.dataset.level = key;
+  }
+  const ticks = $('#reason-ticks');
+  if (ticks) {
+    $$('#reason-ticks button').forEach((b) => b.classList.toggle('sel', b.dataset.level === lv.value));
+  }
+  const pill = $('#model-level');
+  if (pill) {
+    pill.textContent = lv.label;
+    pill.dataset.level = key;
+  }
+  const sel = $('#set-reason');
+  if (sel) sel.value = lv.value;
+}
+
+async function setReasoning(value) {
+  const v = REASON_LEVELS.some((r) => r.value === value) ? value : '';
+  settings.reasoning = v;
+  renderReasonUi();
+  try {
+    await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: settings.model, reasoning: v });
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+  }
 }
 
 function renderSidebar() {
@@ -556,6 +609,7 @@ function toggleModelMenu(force) {
   const show = typeof force === 'boolean' ? force : menu.classList.contains('hidden');
   menu.classList.toggle('hidden', !show);
   if (show) {
+    renderReasonUi();
     renderModelMenu();
     refreshModels(false, true).then(renderModelMenu);
   }
@@ -567,6 +621,7 @@ async function selectModel(name) {
     await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: name, reasoning: settings.reasoning || '' });
   } catch (e) { toast(String(e)); }
   renderTopbar();
+  renderReasonUi();
   renderModelMenu();
   toggleModelMenu(false);
   toast('Đã chọn model ' + name);
@@ -648,6 +703,7 @@ async function fetchModelsInSettings() {
     settings.api_key = apiKey;
     settings.model = model;
     settings.reasoning = reasoning;
+    renderReasonUi();
     const list = await invoke('fetch_models');
     models = Array.isArray(list) ? list : [];
     const dl = $('#model-options');
@@ -1209,8 +1265,16 @@ function bindUi() {
     files.forEach((f) => { addPastedImage(f); });
   });
 
-  /* Menu model */
+  /* Menu model + muc suy luan */
   $('#btn-model').onclick = (e) => { e.stopPropagation(); toggleModelMenu(); };
+  const reasonSlider = $('#reason-slider');
+  reasonSlider.addEventListener('input', () => {
+    setReasoning(REASON_LEVELS[+reasonSlider.value].value);
+  });
+  $('#reason-ticks').onclick = (e) => {
+    const btn = e.target.closest('button[data-level]');
+    if (btn) setReasoning(btn.dataset.level);
+  };
   $('#model-refresh').onclick = async () => {
     models = [];
     await refreshModels(true, false);
