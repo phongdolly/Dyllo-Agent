@@ -1,7 +1,7 @@
 @echo off
 setlocal
 cd /d "%~dp0"
-where pythonw >/dev/null 2>/dev/null
+where pythonw >nul 2>nul
 if %errorlevel%==0 (
   start "" pythonw "%~dp0dyllo_app.py"
 ) else (
