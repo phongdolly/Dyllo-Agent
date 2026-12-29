@@ -41,6 +41,8 @@ const TOOL_META = {
   read_file: { label: 'Đọc tệp', cls: 'i-purple', icon: SVG.fileText },
   write_file: { label: 'Ghi tệp', cls: 'i-green', icon: SVG.edit },
   replace_in_file: { label: 'Sửa tệp', cls: 'i-amber', icon: SVG.replace },
+  list_chats: { label: 'Danh sách chat', cls: 'i-blue', icon: SVG.list },
+  read_chat: { label: 'Đọc chat khác', cls: 'i-purple', icon: SVG.fileText },
   run_checks: { label: 'Chạy kiểm tra', cls: 'i-green', icon: SVG.check },
   review_changes: { label: 'Xem lại thay đổi', cls: 'i-blue', icon: SVG.fileText },
   run_command: { label: 'Chạy lệnh', cls: 'i-pink', icon: SVG.run },
@@ -373,6 +375,7 @@ function renderSidebar() {
 function argSummary(name, args) {
   args = args || {};
   if (name === 'run_command' || name === 'start_background_command') return String(args.command || '');
+  if (name === 'read_chat') return String(args.id || '');
   if (name === 'read_background_output') return String(args.id || '') + (args.wait_seconds ? ' · chờ ' + args.wait_seconds + 's' : '');
   if (name === 'stop_background_command') return String(args.id || '');
   if (name === 'list_dir') return String(args.path || '.');

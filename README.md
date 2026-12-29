@@ -12,6 +12,65 @@ Dyllo Agent có thể:
 - Chạy lệnh shell (mặc định hỏi bạn trước)
 - Gọi nhiều công cụ cùng lúc; chạy lệnh nền dài hạn (máy chủ web, theo dõi tệp) có mã `bg1`, `bg2`… để xem lại output và dừng
 - Sửa mã xong thì tự xem lại thay đổi (`review_changes`), tự chạy kiểm tra (`run_checks`: build, kiểm kiểu, lint hoặc test) và thử lại khi kiểm tra lỗi
+- Luật tự động trước hoặc sau mỗi thao tác, đọc từ tệp cấu hình `rules.json` (xem mục “Luật tự động” bên dưới)
+- Đọc luồng chat khác: `list_chats` để xem danh sách, `read_chat` để đọc nội dung một cuộc trò chuyện đã lưu
+
+## Luật tự động (`rules.json`)
+
+Dyllo Agent đọc luật từ 2 tệp (gộp chung, tệp nào cũng được):
+
+- `%APPDATA%\Dyllo Agent\rules.json` — dùng cho mọi dự án (app tự tạo tệp mẫu khi chạy lần đầu).
+- `<thư mục dự án>\.dyllo\rules.json` — chỉ dùng cho dự án đó.
+
+Luật được đọc lại mỗi lần chạy công cụ, nên sửa tệp là có hiệu lực ngay, không cần khởi động lại app. Mỗi luật là một mục trong mảng `rules`:
+
+| Trường | Ý nghĩa |
+|---|---|
+| `name` | Tên luật (hiện trong thông báo). |
+| `when` | `before` (trước thao tác), `after` (sau thao tác) hoặc `both`. Mặc định `before`. |
+| `tool` | Tên công cụ (`run_command`, `write_file`, `replace_in_file`, `read_file`, `run_checks`, …), `*` cho mọi công cụ, hoặc mảng nhiều tên. Mặc định `*`. |
+| `match` | Tùy chọn. Chỉ áp dụng khi tham số công cụ (lệnh, đường dẫn, nội dung…) có chứa chuỗi này (không phân biệt hoa thường). |
+| `action` | `block` (chặn thao tác), `run` (chạy lệnh shell) hoặc `note` (thêm lời nhắc vào kết quả). |
+| `run` | Lệnh shell cho `action: run`. Với `before`: lệnh thoát khác 0 thì thao tác bị chặn, kèm output lỗi. Với `after`: output được nối vào kết quả công cụ. |
+| `message` | Lời nhắc hiện khi luật chặn hoặc ghi chú. |
+| `timeout_seconds` | Tùy chọn. Thời gian chờ tối đa cho lệnh `run` (mặc định 60, tối đa 300). |
+
+Ví dụ `rules.json`:
+
+```json
+{
+  "rules": [
+    {
+      "name": "Chan xoa manh",
+      "when": "before",
+      "tool": "run_command",
+      "match": "rm -rf",
+      "action": "block",
+      "message": "Khong duoc dung rm -rf trong du an nay."
+    },
+    {
+      "name": "Dinh dang sau khi sua",
+      "when": "after",
+      "tool": ["write_file", "replace_in_file"],
+      "match": ".rs",
+      "action": "run",
+      "run": "cargo fmt",
+      "timeout_seconds": 60
+    },
+    {
+      "name": "Kiem tra truoc khi push",
+      "when": "before",
+      "tool": "run_command",
+      "match": "git push",
+      "action": "run",
+      "run": "cargo check --all-targets",
+      "message": "Kiem tra phai dat truoc khi push."
+    }
+  ]
+}
+```
+
+Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn tự đặt trong tệp cấu hình); hãy chỉ thêm luật bạn tin tưởng.
 - Hiển thị thay đổi tệp, xem trước nội dung tệp, lưu lịch sử trò chuyện
 - Dán ảnh từ bộ nhớ tạm vào tin nhắn, gửi kèm tệp hoặc thư mục
 - Tìm kiếm web, đọc trang web, mở trình duyệt và chụp ảnh xem thử trang web
@@ -22,7 +81,7 @@ Dyllo Agent có thể:
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.11.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.12.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -119,7 +178,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.11.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.12.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

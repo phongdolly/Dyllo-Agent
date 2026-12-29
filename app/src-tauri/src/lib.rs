@@ -16,7 +16,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.11.0";
+const VERSION: &str = "1.12.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -589,6 +589,29 @@ fn tools(_root: &Path) -> Value {
         {
             "type": "function",
             "function": {
+                "name": "list_chats",
+                "description": "List saved chat threads (id, title, message count) so you can read another chat thread with read_chat.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "read_chat",
+                "description": "Read the conversation flow of another saved chat thread by its id (from list_chats). Returns user and assistant messages and tool calls. Use it when the user refers to an earlier or different chat.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Chat id from list_chats (or a unique part of the chat title)."},
+                        "limit": {"type": "integer", "description": "How many recent messages to read. Default 30, max 100."}
+                    },
+                    "required": ["id"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "run_checks",
                 "description": "Auto-detect the project in the working directory and run its checks (build, type-check, lint or tests). Call this after code edits, before you finish. Returns the commands run, exit codes and output.",
                 "parameters": {"type": "object", "properties": {}, "required": []}
@@ -1084,7 +1107,7 @@ fn sanitize_history(hist: Vec<Value>) -> Vec<Value> {
 fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
     format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
     )
@@ -2075,6 +2098,344 @@ fn is_check_command(cmd: &str) -> bool {
     })
 }
 
+// ---------------------------------------------------------------------------
+// Luat tu dong truoc/sau moi thao tac (rules.json)
+// ---------------------------------------------------------------------------
+
+#[derive(Clone)]
+struct Rule {
+    name: String,
+    when: String,
+    tools: Vec<String>,
+    match_text: String,
+    action: String,
+    message: String,
+    run: String,
+    timeout_secs: u64,
+}
+
+fn parse_rules_file(path: &Path) -> Result<Vec<Rule>, String> {
+    let raw = match fs::read_to_string(path) {
+        Ok(r) => r,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(e) => return Err(format!("{}: {e}", path.display())),
+    };
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("{}: JSON lỗi ({e})", path.display()))?;
+    let arr = if let Some(a) = v.as_array() {
+        a.clone()
+    } else if let Some(a) = v.get("rules").and_then(|r| r.as_array()) {
+        a.clone()
+    } else {
+        return Err(format!("{}: thiếu mảng \"rules\"", path.display()));
+    };
+    let mut out: Vec<Rule> = Vec::new();
+    for item in arr {
+        let s = |k: &str| item.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+        let mut name = s("name");
+        if name.is_empty() {
+            name = format!("luật #{}", out.len() + 1);
+        }
+        let w = s("when").to_lowercase();
+        let when = if w == "after" { "after" } else if w == "both" { "both" } else { "before" }.to_string();
+        let mut tools: Vec<String> = Vec::new();
+        match item.get("tool") {
+            Some(Value::String(t)) => {
+                for p in t.split(',') {
+                    let p = p.trim();
+                    if !p.is_empty() {
+                        tools.push(p.to_string());
+                    }
+                }
+            }
+            Some(Value::Array(a)) => {
+                for x in a {
+                    if let Some(t) = x.as_str() {
+                        let t = t.trim();
+                        if !t.is_empty() {
+                            tools.push(t.to_string());
+                        }
+                    }
+                }
+            }
+            _ => {}
+        }
+        if tools.is_empty() {
+            tools.push("*".to_string());
+        }
+        let run = s("run");
+        let message = s("message");
+        let mut action = s("action").to_lowercase();
+        if action.is_empty() {
+            action = if !run.is_empty() { "run".to_string() } else { "note".to_string() };
+        }
+        if action != "block" && action != "run" && action != "note" {
+            continue;
+        }
+        if action == "run" && run.is_empty() {
+            continue;
+        }
+        if action == "block" && message.is_empty() && run.is_empty() {
+            // Van cho phep block voi thong bao mac dinh.
+        }
+        let timeout_secs = item.get("timeout_seconds").and_then(|x| x.as_u64()).unwrap_or(60).clamp(1, 300);
+        out.push(Rule { name, when, tools, match_text: s("match"), action, message, run, timeout_secs });
+    }
+    Ok(out)
+}
+
+// Doc luat tu thu muc cau hinh va tu du an (.dyllo/rules.json).
+fn load_rules(root: &Path) -> (Vec<Rule>, Vec<String>) {
+    let files = [config_dir().join("rules.json"), root.join(".dyllo").join("rules.json")];
+    let mut rules: Vec<Rule> = Vec::new();
+    let mut errs: Vec<String> = Vec::new();
+    for f in files {
+        match parse_rules_file(&f) {
+            Ok(r) => rules.extend(r),
+            Err(e) => errs.push(e),
+        }
+    }
+    (rules, errs)
+}
+
+fn rule_matches(rule: &Rule, tool: &str, args: &Value) -> bool {
+    if !rule.tools.iter().any(|t| t == "*" || t == tool) {
+        return false;
+    }
+    if rule.match_text.is_empty() {
+        return true;
+    }
+    args.to_string().to_lowercase().contains(&rule.match_text.to_lowercase())
+}
+
+fn rule_phase(when: &str, phase: &str) -> bool {
+    when == "both" || when == phase
+}
+
+// Chay lenh cua luat (khong hoi nguoi dung: luat do nguoi dung tu dat trong tep cau hinh).
+fn run_rule_command(root: &Path, command: &str, timeout_secs: u64) -> (i32, String) {
+    let command = command.trim();
+    if command.is_empty() {
+        return (1, "LỖI: thiếu lệnh run".to_string());
+    }
+    let mut cmd = shell_command(command);
+    cmd.current_dir(root).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
+    #[cfg(windows)]
+    {
+        no_window(&mut cmd);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => return (-1, format!("LỖI: {e}")),
+    };
+    let out_pipe = child.stdout.take();
+    let err_pipe = child.stderr.take();
+    let out_t = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = out_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let err_t = thread::spawn(move || {
+        let mut buf = Vec::new();
+        if let Some(mut p) = err_pipe {
+            let _ = p.read_to_end(&mut buf);
+        }
+        String::from_utf8_lossy(&buf).to_string()
+    });
+    let deadline = Instant::now() + Duration::from_secs(timeout_secs.clamp(1, 300));
+    let mut timed_out = false;
+    let code;
+    loop {
+        match child.try_wait() {
+            Ok(Some(st)) => {
+                code = st.code().unwrap_or(-1);
+                break;
+            }
+            Ok(None) => {}
+            Err(_) => {
+                code = -1;
+                break;
+            }
+        }
+        if Instant::now() > deadline {
+            timed_out = true;
+            kill_tree(child.id());
+            let _ = child.wait();
+            code = -2;
+            break;
+        }
+        thread::sleep(Duration::from_millis(50));
+    }
+    let stdout = out_t.join().unwrap_or_default();
+    let stderr = err_t.join().unwrap_or_default();
+    let mut out = String::new();
+    if !stdout.trim().is_empty() {
+        out.push_str(stdout.trim_end());
+    }
+    if !stderr.trim().is_empty() {
+        if !out.is_empty() {
+            out.push('\n');
+        }
+        out.push_str("[stderr]\n");
+        out.push_str(stderr.trim_end());
+    }
+    if timed_out {
+        out = format!("LỖI: lệnh luật chạy quá {timeout_secs} giây.\n{out}");
+    }
+    let chars: Vec<char> = out.chars().collect();
+    if chars.len() > 2500 {
+        out = format!("{}... (đã cắt bớt)", chars[..2500].iter().collect::<String>());
+    }
+    (if timed_out { -2 } else { code }, out)
+}
+
+// ---------------------------------------------------------------------------
+// Doc luong chat khac
+// ---------------------------------------------------------------------------
+
+fn tool_list_chats(state: &AppState) -> String {
+    let chats = state.inner.chats.lock().unwrap().clone();
+    if chats.is_empty() {
+        return "Chưa có cuộc trò chuyện nào được lưu.".to_string();
+    }
+    let cur = RUN_CHAT.get_or_init(|| Mutex::new(String::new())).lock().unwrap().clone();
+    let mut out = format!("Có {} cuộc trò chuyện đã lưu:\n", chats.len());
+    for (i, c) in chats.iter().take(40).enumerate() {
+        let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
+        let title = c.get("title").and_then(|v| v.as_str()).unwrap_or("(không tiêu đề)");
+        let n = c.get("apiMessages").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let exs = c.get("exchanges").and_then(|v| v.as_array()).map(|a| a.len()).unwrap_or(0);
+        let count = if n > 0 { n } else { exs };
+        let mark = if !cur.is_empty() && id == cur { " (đang mở)" } else { "" };
+        out.push_str(&format!("{}. id={} | {} | {} tin nhắn{}\n", i + 1, id, title, count, mark));
+    }
+    out.push_str("Dùng read_chat với id để đọc nội dung.");
+    out
+}
+
+fn tool_read_chat(state: &AppState, id: &str, limit: i64) -> String {
+    let key = id.trim();
+    if key.is_empty() {
+        return "LỖI: thiếu id. Gọi list_chats để lấy id cuộc trò chuyện.".to_string();
+    }
+    let chats = state.inner.chats.lock().unwrap().clone();
+    let chat = chats
+        .iter()
+        .find(|c| c.get("id").and_then(|v| v.as_str()) == Some(key))
+        .or_else(|| {
+            let low = key.to_lowercase();
+            chats.iter().find(|c| {
+                c.get("title")
+                    .and_then(|v| v.as_str())
+                    .map(|t| !t.is_empty() && t.to_lowercase().contains(&low))
+                    .unwrap_or(false)
+            })
+        });
+    let chat = match chat {
+        Some(c) => c,
+        None => return format!("LỖI: không tìm thấy cuộc trò chuyện id '{key}'. Gọi list_chats để xem danh sách."),
+    };
+    let title = chat.get("title").and_then(|v| v.as_str()).unwrap_or("(không tiêu đề)").to_string();
+    let real_id = chat.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let limit = limit.clamp(1, 100) as usize;
+    let cut = |s: &str, n: usize| -> String {
+        let c: Vec<char> = s.chars().collect();
+        if c.len() > n {
+            format!("{}... (cắt bớt)", c[..n].iter().collect::<String>())
+        } else {
+            s.to_string()
+        }
+    };
+    let msgs = chat.get("apiMessages").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    let mut lines: Vec<String> = Vec::new();
+    let total: usize;
+    if !msgs.is_empty() {
+        total = msgs.len();
+        for m in msgs.iter().skip(total.saturating_sub(limit)) {
+            let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+            let text = match m.get("content") {
+                Some(Value::String(s)) => s.trim().to_string(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("\n")
+                    .trim()
+                    .to_string(),
+                _ => String::new(),
+            };
+            match role {
+                "user" => {
+                    if !text.is_empty() {
+                        lines.push(format!("NGƯỜI DÙNG: {}", cut(&text, 1200)));
+                    }
+                }
+                "assistant" => {
+                    if !text.is_empty() {
+                        lines.push(format!("AGENT: {}", cut(&text, 1500)));
+                    }
+                    if let Some(tcs) = m.get("tool_calls").and_then(|v| v.as_array()) {
+                        for tc in tcs {
+                            let f = tc.get("function").cloned().unwrap_or_else(|| json!({}));
+                            let n = f.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                            let a = f
+                                .get("arguments")
+                                .map(|v| match v {
+                                    Value::String(s) => s.clone(),
+                                    other => other.to_string(),
+                                })
+                                .unwrap_or_default();
+                            lines.push(format!("  [gọi công cụ {n}] {}", cut(&a, 160)));
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+    } else {
+        let exs = chat.get("exchanges").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+        total = exs.len();
+        for ex in exs.iter().skip(total.saturating_sub(limit)) {
+            if let Some(u) = ex.get("user").and_then(|v| v.as_str()) {
+                if !u.trim().is_empty() {
+                    lines.push(format!("NGƯỜI DÙNG: {}", cut(u.trim(), 1200)));
+                }
+            }
+            for st in ex.get("steps").and_then(|v| v.as_array()).cloned().unwrap_or_default() {
+                if st.get("type").and_then(|v| v.as_str()) == Some("text") {
+                    let t = st.get("text").and_then(|v| v.as_str()).unwrap_or("");
+                    if !t.trim().is_empty() {
+                        lines.push(format!("AGENT: {}", cut(t.trim(), 1500)));
+                    }
+                }
+            }
+        }
+    }
+    let mut body: Vec<String> = Vec::new();
+    let mut used = 0usize;
+    let mut skipped = 0usize;
+    for l in lines.iter().rev() {
+        let len = l.chars().count() + 1;
+        if used + len > 10000 && !body.is_empty() {
+            skipped += 1;
+            continue;
+        }
+        used += len;
+        body.push(l.clone());
+    }
+    body.reverse();
+    let mut out = format!("Cuộc trò chuyện \"{}\" (id: {}, {} tin nhắn):\n", title, real_id, total);
+    if total > limit {
+        out.push_str(&format!("... (chỉ đọc {} tin nhắn gần nhất)\n", limit));
+    }
+    if skipped > 0 {
+        out.push_str(&format!("... (bỏ bớt {} dòng cũ ở đầu)\n", skipped));
+    }
+    out.push_str(&body.join("\n"));
+    out
+}
+
 fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
@@ -2088,6 +2449,8 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         "write_file" => tool_write_file(root, &s("path"), args.get("content").and_then(|v| v.as_str())),
         "replace_in_file" => tool_replace_in_file(root, &s("path"), &s("old_text"), &s("new_text")),
         "run_checks" => tool_run_checks(app, state, root, auto_approve),
+        "list_chats" => tool_list_chats(state),
+        "read_chat" => tool_read_chat(state, &s("id"), args.get("limit").and_then(|v| v.as_i64()).unwrap_or(30)),
         "review_changes" => tool_review_changes(root, &state.inner.changes.lock().unwrap().clone()),
         "run_command" => {
             let t = args.get("timeout_seconds").and_then(|v| v.as_i64()).unwrap_or(60);
@@ -2172,7 +2535,7 @@ fn run_subagent(state: &AppState, cfg: &Config, root: &Path, task: &str, auto_ap
             let result = if (name == "run_command" || name == "start_background_command" || name == "run_checks") && !auto_approve {
                 "LỖI: agent con không được chạy lệnh shell khi chưa bật Tự chạy lệnh.".to_string()
             } else {
-                execute_tool(None, state, root, &name, &targs, auto_approve)
+                exec_tool_effect(None, state, root, &name, &targs, auto_approve).0
             };
             messages.push(json!({"role": "tool", "tool_call_id": tc_id, "content": result}));
         }
@@ -2223,6 +2586,51 @@ fn diff_stats(old: &str, new: &str) -> (i64, i64) {
 // ---------------------------------------------------------------------------
 
 fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, targs: &Value, auto_approve: bool) -> (String, bool) {
+    // Luat tu dong: doc lai tep cau hinh moi lan chay de sua luat co hieu luc ngay.
+    let (rules, rule_errs) = load_rules(root);
+    let mut tail: Vec<String> = Vec::new();
+    for e in &rule_errs {
+        tail.push(format!("[luật] Lỗi đọc tệp luật: {e}"));
+    }
+    // Truoc thao tac: block / run (exit code khac 0 thi chan) / note.
+    for r in rules.iter().filter(|r| rule_phase(&r.when, "before") && rule_matches(r, name, targs)) {
+        match r.action.as_str() {
+            "block" => {
+                let msg = if r.message.is_empty() {
+                    format!("LỖI: bị chặn bởi luật \"{}\".", r.name)
+                } else {
+                    format!("LỖI: bị chặn bởi luật \"{}\": {}", r.name, r.message)
+                };
+                return (msg, false);
+            }
+            "run" => {
+                let (code, out) = run_rule_command(root, &r.run, r.timeout_secs);
+                if code != 0 {
+                    let mut msg = format!(
+                        "LỖI: bị chặn bởi luật \"{}\" (kiểm tra trước thao tác thất bại, exit code {}).",
+                        r.name, code
+                    );
+                    if !r.message.is_empty() {
+                        msg.push_str(&format!(" {}", r.message));
+                    }
+                    if !out.trim().is_empty() {
+                        msg.push_str(&format!("\n{out}"));
+                    }
+                    return (msg, false);
+                }
+                if !r.message.is_empty() {
+                    tail.push(format!("[luật \"{}\"] {}", r.name, r.message));
+                }
+            }
+            "note" => {
+                if !r.message.is_empty() {
+                    tail.push(format!("[luật \"{}\"] {}", r.name, r.message));
+                }
+            }
+            _ => {}
+        }
+    }
+
     let path_before = if name == "write_file" || name == "replace_in_file" {
         let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("");
         resolve_in_root(root, p)
@@ -2262,7 +2670,37 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
             );
         }
     }
-    (result, ok)
+    // Sau thao tac: run (noi output vao ket qua) / note.
+    for r in rules.iter().filter(|r| rule_phase(&r.when, "after") && rule_matches(r, name, targs)) {
+        match r.action.as_str() {
+            "run" => {
+                let (code, out) = run_rule_command(root, &r.run, r.timeout_secs);
+                let head = format!("[luật \"{}\" sau {} | exit code {}]", r.name, name, code);
+                if out.trim().is_empty() {
+                    tail.push(head);
+                } else {
+                    tail.push(format!("{head}\n{out}"));
+                }
+            }
+            "note" | "block" => {
+                if !r.message.is_empty() {
+                    tail.push(format!("[luật \"{}\"] {}", r.name, r.message));
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut final_result = result;
+    if !tail.is_empty() {
+        let mut extra = tail.join("\n");
+        let chars: Vec<char> = extra.chars().collect();
+        if chars.len() > 6000 {
+            extra = format!("{}... (đã cắt bớt)", chars[..6000].iter().collect::<String>());
+        }
+        final_result.push_str("\n\n");
+        final_result.push_str(&extra);
+    }
+    (final_result, ok)
 }
 
 fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool) {
@@ -3140,6 +3578,15 @@ pub fn run() {
     };
     let setup_state = state.clone();
     let start_in_tray = std::env::args().any(|a| a == "--tray");
+    // Tao san tep luat mau neu chua co.
+    let rules_path = config_dir().join("rules.json");
+    if !rules_path.exists() {
+        let _ = fs::create_dir_all(config_dir());
+        let _ = fs::write(
+            &rules_path,
+            "{\n  \"rules\": [],\n  \"_huong_dan\": \"Moi luat gom: name, when (before/after/both), tool (ten cong cu, * hoac mang), match (tuy chon, chuoi con trong tham so), action (block/run/note), run (lenh shell), message, timeout_seconds. Xem README.md.\"\n}\n",
+        );
+    }
     // Don log lenh nen cua lan chay truoc.
     let _ = fs::remove_dir_all(std::env::temp_dir().join("dyllo-bg"));
 
