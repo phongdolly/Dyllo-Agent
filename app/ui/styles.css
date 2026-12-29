@@ -60,10 +60,9 @@ svg.gear { stroke-width: 1.8; }
   height: var(--tb-h);
   display: flex;
   align-items: center;
-  justify-content: space-between;
+  justify-content: flex-end;
   background: #060911;
   border-bottom: 1px solid var(--line);
-  padding-left: 12px;
   position: relative;
   z-index: 50;
 }
