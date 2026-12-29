@@ -770,7 +770,7 @@ function renderWebInfo() {
   let h = '<div class="web-row"><b>Trên máy này:</b> <code>' + esc(webInfo.local) + '</code></div>';
   if (webInfo.lan) h += '<div class="web-row"><b>Cùng Wi-Fi (điện thoại):</b> <code>' + esc(webInfo.lan) + '</code></div>';
   if (webInfo.tunnel) h += '<div class="web-row"><b>Từ xa (mạng khác, 4G):</b> <code>' + esc(webInfo.tunnel + '/?t=' + webInfo.token) + '</code></div>';
-  else h += '<div class="web-row web-dim">Từ xa: chưa bật. Bấm “Bật truy cập từ xa” (miễn phí, lần đầu tải cloudflared ~65 MB).</div>';
+  else h += '<div class="web-row web-dim">Từ xa: chưa bật. Bấm “Bật truy cập từ xa” (miễn phí, không cần tài khoản).</div>';
   box.innerHTML = h;
   const tb = $('#tunnel-toggle');
   if (tb && !tb.disabled) tb.textContent = webInfo.tunnel ? 'Tắt truy cập từ xa' : 'Bật truy cập từ xa (miễn phí)';
@@ -1475,7 +1475,7 @@ function bindUi() {
       return;
     }
     b.disabled = true;
-    b.textContent = 'Đang bật… (lần đầu tải cloudflared, có thể 1 phút)';
+    b.textContent = 'Đang bật… (vài giây)';
     try {
       const r = await invoke('tunnel_start');
       webInfo.tunnel = (r && r.url) || '';

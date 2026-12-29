@@ -20,7 +20,7 @@ Dyllo Agent có thể:
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.9.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.9.1_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -79,7 +79,7 @@ App lưu lịch sử trong `%APPDATA%\Dyllo Agent\chats.json`. Lịch sử dùng
 **Web, điện thoại và chạy nền**
 
 - App tự chạy máy chủ web nội bộ ở cổng `4870` (cấu hình `web_port`). Mở **Cài đặt → MÁY CHỦ WEB & ĐIỆN THOẠI** để xem liên kết trên máy, liên kết cùng Wi-Fi cho điện thoại và mã truy cập.
-- Bấm **Bật truy cập từ xa (miễn phí)** để tạo liên kết công khai qua Cloudflare Tunnel. Lần đầu app tải `cloudflared.exe` (~65 MB) vào `%APPDATA%\Dyllo Agent`. Chỉ cần token của bạn ở meoai.top; không cần tài khoản hay thẻ.
+- Bấm **Bật truy cập từ xa (miễn phí)** để tạo liên kết công khai qua SSH (serveo.net, dự phòng localhost.run). App dùng `ssh.exe` có sẵn trong Windows 10/11. Chỉ cần token của bạn ở meoai.top; không cần tài khoản hay thẻ. Khi tắt app hẳn, liên kết tắt theo; mỗi lần bật lại có liên kết mới.
 - Đóng cửa sổ app: app thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Bấm đúp biểu tượng khay để mở lại. Chọn **Thoát hẳn** trong menu chuột phải của biểu tượng khay để tắt hẳn.
 - Giao diện web có đủ: danh sách dự án, chat, gửi tin, dừng, duyệt lệnh, đổi model `auto`.
 
@@ -117,7 +117,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.9.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.9.1_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 
@@ -134,7 +134,7 @@ Dyllo-Agent/
 │     ├─ src/lib.rs          agent, công cụ, gọi API, bộ định tuyến
 │     ├─ src/net.rs          tìm web, đọc trang, chụp ảnh trang web
 │     ├─ src/mcp.rs          MCP client (stdio)
-│     ├─ src/server.rs       máy chủ web nội bộ và Cloudflare Tunnel
+│     ├─ src/server.rs       máy chủ web nội bộ và truy cập từ xa (SSH)
 │     ├─ src/main.rs         mở cửa sổ app
 │     ├─ tauri.conf.json     cấu hình app và bộ cài
 │     ├─ capabilities/       quyền cửa sổ

@@ -1,12 +1,11 @@
-// Dyllo Agent - may chu web noi bo (chay trong app) + cau noi ra internet mien phi (cloudflared).
+// Dyllo Agent - may chu web noi bo (chay trong app) + cau noi ra internet mien phi (SSH).
 
 use crate::{
-    bus_subscribe, clean_reasoning, config_dir, emit, fetch_models_impl, kill_tree, load_config,
+    bus_subscribe, clean_reasoning, emit, fetch_models_impl, kill_tree, load_config,
     persist_chats, run_agent, save_config, set_run_chat, AppState, VERSION,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
-use std::fs;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
@@ -525,37 +524,20 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
 }
 
 // ---------------------------------------------------------------------------
-// Cau noi ra internet mien phi bang Cloudflare Tunnel (cloudflared)
+// Cau noi ra internet mien phi (SSH reverse tunnel: serveo.net, localhost.run)
 // ---------------------------------------------------------------------------
 
-fn cloudflared_path() -> PathBuf {
-    config_dir().join("cloudflared.exe")
-}
-
-fn ensure_cloudflared() -> Result<PathBuf, String> {
-    let p = cloudflared_path();
-    if p.is_file() {
-        return Ok(p);
+fn ssh_exe() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(root) = std::env::var("SystemRoot") {
+            let p = PathBuf::from(&root).join("System32").join("OpenSSH").join("ssh.exe");
+            if p.is_file() {
+                return p.to_string_lossy().to_string();
+            }
+        }
     }
-    let _ = fs::create_dir_all(config_dir());
-    let url = "https://github.com/cloudflare/cloudflared/releases/latest/download/cloudflared-windows-amd64.exe";
-    let agent = ureq::AgentBuilder::new()
-        .timeout_connect(Duration::from_secs(20))
-        .timeout(Duration::from_secs(300))
-        .build();
-    let resp = agent
-        .get(url)
-        .set("User-Agent", &format!("Dyllo-Agent/{VERSION}"))
-        .call()
-        .map_err(|e| format!("Không tải được cloudflared: {e}"))?;
-    let mut reader = resp.into_reader();
-    let mut file = fs::File::create(&p).map_err(|e| format!("Không ghi được cloudflared.exe: {e}"))?;
-    std::io::copy(&mut reader, &mut file).map_err(|e| format!("Tải cloudflared lỗi: {e}"))?;
-    if fs::metadata(&p).map(|m| m.len()).unwrap_or(0) < 1_000_000 {
-        let _ = fs::remove_file(&p);
-        return Err("Tệp cloudflared tải về không hợp lệ.".into());
-    }
-    Ok(p)
+    "ssh".to_string()
 }
 
 fn strip_ansi(s: &str) -> String {
@@ -579,15 +561,81 @@ fn strip_ansi(s: &str) -> String {
 }
 
 fn extract_tunnel_url(s: &str) -> Option<String> {
-    let i = s.find("https://")?;
-    let rest = &s[i..];
-    let end = rest.find(|c: char| c.is_whitespace() || c == '|' || c == '"' || c == '\'').unwrap_or(rest.len());
-    let u = &rest[..end];
-    if u.contains("trycloudflare.com") {
-        Some(u.trim_end_matches(|c: char| c == '.' || c == ',' || c == ')').to_string())
-    } else {
-        None
+    let s = strip_ansi(s);
+    let mut rest = s.as_str();
+    while let Some(i) = rest.find("https://") {
+        let tail = &rest[i..];
+        let end = tail
+            .find(|c: char| c.is_whitespace() || c == '|' || c == '"' || c == '\'' || c == ',' || c == ')')
+            .unwrap_or(tail.len());
+        let u = tail[..end].trim_end_matches(&['.', ',', ')'][..]);
+        if u.ends_with(".serveousercontent.com") || u.ends_with(".lhr.life") || u.ends_with(".trycloudflare.com") {
+            return Some(u.to_string());
+        }
+        rest = &tail[8..];
     }
+    None
+}
+
+fn tunnel_alive(url: &str) -> bool {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(5))
+        .timeout(Duration::from_secs(8))
+        .build();
+    match agent
+        .get(&format!("{url}/api/ping"))
+        .set("User-Agent", &format!("Dyllo-Agent/{VERSION}"))
+        .call()
+    {
+        Ok(r) => r.status() == 200,
+        Err(_) => false,
+    }
+}
+
+fn spawn_ssh_tunnel(host: &str, user: Option<&str>, port: u16) -> Result<(Child, mpsc::Receiver<String>), String> {
+    let mut cmd = Command::new(ssh_exe());
+    if let Some(u) = user {
+        cmd.arg("-l").arg(u);
+    }
+    cmd.arg("-T")
+        .args(["-o", "StrictHostKeyChecking=accept-new"])
+        .args(["-o", "UserKnownHostsFile=NUL"])
+        .args(["-o", "GlobalKnownHostsFile=NUL"])
+        .args(["-o", "ConnectTimeout=15"])
+        .args(["-o", "ServerAliveInterval=15"])
+        .args(["-o", "ExitOnForwardFailure=yes"])
+        .arg("-R")
+        .arg(format!("80:127.0.0.1:{port}"))
+        .arg(host)
+        .stdin(Stdio::null())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = cmd.spawn().map_err(|e| format!("Không chạy được ssh.exe (OpenSSH): {e}"))?;
+    let (tx, rx) = mpsc::channel::<String>();
+    let mut readers: Vec<Box<dyn Read + Send>> = Vec::new();
+    if let Some(out) = child.stdout.take() {
+        readers.push(Box::new(out));
+    }
+    if let Some(err) = child.stderr.take() {
+        readers.push(Box::new(err));
+    }
+    for r in readers {
+        let tx = tx.clone();
+        thread::spawn(move || {
+            use std::io::{BufRead, BufReader};
+            for line in BufReader::new(r).lines().map_while(|l| l.ok()) {
+                if let Some(u) = extract_tunnel_url(&line) {
+                    let _ = tx.send(u);
+                }
+            }
+        });
+    }
+    Ok((child, rx))
 }
 
 pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
@@ -602,44 +650,59 @@ pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
             return Ok(json!({"url": t.url}));
         }
     }
-    let exe = ensure_cloudflared()?;
-    let mut cmd = Command::new(&exe);
-    cmd.args(["tunnel", "--url", &format!("http://127.0.0.1:{}", s.port), "--no-autoupdate"])
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::piped());
-    #[cfg(windows)]
-    {
-        use std::os::windows::process::CommandExt;
-        cmd.creation_flags(0x0800_0000);
-    }
-    let mut child = cmd.spawn().map_err(|e| format!("Không chạy được cloudflared: {e}"))?;
-    let stderr = child.stderr.take().ok_or_else(|| "cloudflared không có đầu ra lỗi".to_string())?;
-    let (tx, rx) = mpsc::channel::<String>();
-    thread::spawn(move || {
-        use std::io::{BufRead, BufReader};
-        for line in BufReader::new(stderr).lines().map_while(|l| l.ok()) {
-            let clean = strip_ansi(&line);
-            if let Some(u) = extract_tunnel_url(&clean) {
-                if tx.send(u).is_err() {
+    let candidates: [(&str, Option<&str>); 2] = [("serveo.net", None), ("localhost.run", Some("nokey"))];
+    let mut errors: Vec<String> = Vec::new();
+    for (host, user) in candidates {
+        let (mut child, rx) = match spawn_ssh_tunnel(host, user, s.port) {
+            Ok(v) => v,
+            Err(e) => {
+                errors.push(e);
+                continue;
+            }
+        };
+        // Cho ssh in ra lien ket (toi da 30 giay).
+        let mut url: Option<String> = None;
+        let mut waited = 0u64;
+        while waited < 30_000 {
+            match rx.recv_timeout(Duration::from_millis(500)) {
+                Ok(u) => {
+                    url = Some(u);
                     break;
                 }
+                Err(mpsc::RecvTimeoutError::Timeout) => {
+                    waited += 500;
+                    if let Ok(Some(_)) = child.try_wait() {
+                        break;
+                    }
+                }
+                Err(_) => break,
             }
         }
-    });
-    *tunnel().lock().unwrap() = Tunnel { child: Some(child), url: String::new() };
-    match rx.recv_timeout(Duration::from_secs(45)) {
-        Ok(url) => {
-            tunnel().lock().unwrap().url = url.clone();
-            let _ = app.emit("dyllo-event", json!({"type": "tunnel", "url": url}));
-            crate::bus_broadcast(&json!({"type": "tunnel", "url": url}));
-            Ok(json!({"url": url}))
+        // Kiem tra lien ket that su mo duoc may chu web.
+        let mut good: Option<String> = None;
+        if let Some(u) = url {
+            for _ in 0..20 {
+                if tunnel_alive(&u) {
+                    good = Some(u);
+                    break;
+                }
+                if let Ok(Some(_)) = child.try_wait() {
+                    break;
+                }
+                thread::sleep(Duration::from_millis(1000));
+            }
         }
-        Err(_) => {
-            tunnel_stop();
-            Err("cloudflared không trả về liên kết trong 45 giây. Kiểm tra mạng rồi thử lại.".into())
+        if let Some(u) = good {
+            *tunnel().lock().unwrap() = Tunnel { child: Some(child), url: u.clone() };
+            let _ = app.emit("dyllo-event", json!({"type": "tunnel", "url": u}));
+            crate::bus_broadcast(&json!({"type": "tunnel", "url": u}));
+            return Ok(json!({"url": u}));
         }
+        let _ = child.kill();
+        let _ = child.wait();
+        errors.push(format!("{host}: không mở được liên kết"));
     }
+    Err(format!("Không bật được truy cập từ xa ({}). Kiểm tra mạng rồi thử lại.", errors.join("; ")))
 }
 
 pub fn tunnel_stop() {
