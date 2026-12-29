@@ -13,7 +13,7 @@ use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
-use std::time::Duration;
+use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const WEBUI: &str = include_str!("../../ui/webui.html");
@@ -34,12 +34,26 @@ fn served() -> &'static Mutex<Option<Served>> {
 struct Tunnel {
     child: Option<Child>,
     url: String,
+    want: bool,
+    status: String,
+    error: String,
 }
 
 static TUNNEL: OnceLock<Mutex<Tunnel>> = OnceLock::new();
+static ATTEMPT_LOCK: OnceLock<Mutex<()>> = OnceLock::new();
 
 fn tunnel() -> &'static Mutex<Tunnel> {
-    TUNNEL.get_or_init(|| Mutex::new(Tunnel { child: None, url: String::new() }))
+    TUNNEL.get_or_init(|| Mutex::new(Tunnel {
+        child: None,
+        url: String::new(),
+        want: false,
+        status: String::new(),
+        error: String::new(),
+    }))
+}
+
+fn attempt_lock() -> &'static Mutex<()> {
+    ATTEMPT_LOCK.get_or_init(|| Mutex::new(()))
 }
 
 static SERVEO_REG: OnceLock<Mutex<String>> = OnceLock::new();
@@ -110,7 +124,10 @@ pub fn info(_state: &AppState) -> Value {
     } else {
         String::new()
     };
-    let tun = tunnel().lock().unwrap().url.clone();
+    let (tun, on, tstatus, terror) = {
+        let t = tunnel().lock().unwrap();
+        (t.url.clone(), t.want, t.status.clone(), t.error.clone())
+    };
     json!({
         "running": running,
         "port": port,
@@ -118,6 +135,9 @@ pub fn info(_state: &AppState) -> Value {
         "local": local,
         "lan": lan,
         "tunnel": tun,
+        "tunnel_on": on,
+        "tunnel_status": tstatus,
+        "tunnel_error": terror,
         "serveo_register": serveo_register_url(),
         "web_enabled": cfg.web_enabled
     })
@@ -717,6 +737,18 @@ fn spawn_ssh_tunnel(
         thread::spawn(move || {
             use std::io::{BufRead, BufReader};
             for line in BufReader::new(r).lines().map_while(|l| l.ok()) {
+                let clean = strip_ansi(&line);
+                let low = clean.to_ascii_lowercase();
+                if low.contains("remote port forwarding failed")
+                    || low.contains("permission denied")
+                    || low.starts_with("error:")
+                    || low.contains("connection refused")
+                    || low.contains("could not resolve")
+                    || low.contains("timed out")
+                {
+                    let e = clean.trim().trim_start_matches("Error:").trim().to_string();
+                    let _ = tx.send(format!("err:{e}"));
+                }
                 if let Some(reg) = extract_registration_url(&line) {
                     let _ = tx.send(format!("reg:{reg}"));
                 }
@@ -737,10 +769,14 @@ fn attempt_tunnel(
 ) -> Result<(Child, String), (Option<String>, String)> {
     let (mut child, rx) = spawn_ssh_tunnel(host, user, key, remote).map_err(|e| (None, e))?;
     let mut url: Option<String> = None;
+    let mut last_err: Option<String> = None;
     let mut waited = 0u64;
     while waited < 25_000 {
         match rx.recv_timeout(Duration::from_millis(500)) {
             Ok(msg) => {
+                if let Some(e) = msg.strip_prefix("err:") {
+                    last_err = Some(e.to_string());
+                }
                 if let Some(reg) = msg.strip_prefix("reg:") {
                     let _ = child.kill();
                     let _ = child.wait();
@@ -755,7 +791,8 @@ fn attempt_tunnel(
                 waited += 500;
                 if let Ok(Some(_)) = child.try_wait() {
                     let _ = child.wait();
-                    return Err((None, format!("{host}: ssh thoát sớm")));
+                    let why = last_err.unwrap_or_else(|| "ssh thoát sớm".to_string());
+                    return Err((None, format!("{host}: {why}")));
                 }
             }
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -777,11 +814,69 @@ fn attempt_tunnel(
     } else {
         let _ = child.kill();
         let _ = child.wait();
-        Err((None, format!("{host}: không có liên kết")))
+        let why = last_err.unwrap_or_else(|| "không có liên kết".to_string());
+        Err((None, format!("{host}: {why}")))
     }
 }
 
-pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
+fn tray_tip(text: &str) {
+    if let Some(app) = APP.get() {
+        if let Some(tray) = app.tray_by_id("dyllo-tray") {
+            let mut t: String = text.chars().take(120).collect();
+            if t.is_empty() {
+                t = "Dyllo Agent".to_string();
+            }
+            let _ = tray.set_tooltip(Some(t));
+        }
+    }
+}
+
+fn desktop_notify(app: &AppHandle, title: &str, body: &str) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+fn emit_tunnel(app: Option<&AppHandle>, url: &str, on: bool, status: &str, error: &str, msg: &str) {
+    let payload = json!({
+        "type": "tunnel",
+        "url": url,
+        "on": on,
+        "status": status,
+        "error": error,
+        "notify": !msg.is_empty(),
+        "message": msg,
+    });
+    if let Some(a) = app {
+        let _ = a.emit("dyllo-event", payload.clone());
+        if !msg.is_empty() {
+            desktop_notify(a, "Dyllo Agent - truy cập từ xa", msg);
+        }
+    }
+    crate::bus_broadcast(&payload);
+    if status == "error" {
+        tray_tip(&format!("Dyllo Agent - Lỗi Serveo: {error}"));
+    } else {
+        tray_tip("Dyllo Agent");
+    }
+}
+
+fn tunnel_name(token: &str) -> String {
+    let short: String = token.chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
+    if short.is_empty() {
+        "dyllo-agent".to_string()
+    } else {
+        format!("dyllo-{}", short.to_lowercase())
+    }
+}
+
+// Thu mo dung ten co dinh (chi dung lai duoc khi Serveo khong con giu ten cu).
+fn try_fixed_host(port: u16, key: &Path, name: &str) -> Result<(Child, String), (Option<String>, String)> {
+    attempt_tunnel("serveo.net", None, Some(key), &format!("{name}:80:127.0.0.1:{port}"))
+}
+
+// Thu mo mot lien ket moi. Tra ve (url, ghi chu loi cua cac lan thu truoc do).
+fn attempt_start() -> Result<(String, String), String> {
+    let _guard = attempt_lock().lock().unwrap();
     let s = served()
         .lock()
         .unwrap()
@@ -789,17 +884,12 @@ pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
         .ok_or_else(|| "Máy chủ web chưa chạy. Bật lại app (và bật máy chủ web trong config.json).".to_string())?;
     {
         let t = tunnel().lock().unwrap();
-        if !t.url.is_empty() {
-            return Ok(json!({"url": t.url}));
+        if t.want && !t.url.is_empty() && t.child.is_some() {
+            return Ok((t.url.clone(), String::new()));
         }
     }
     let key = ensure_serveo_key();
-    let short: String = s.token.chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
-    let name = if short.is_empty() {
-        "dyllo-agent".to_string()
-    } else {
-        format!("dyllo-{}", short.to_lowercase())
-    };
+    let name = tunnel_name(&s.token);
     let plain = format!("80:127.0.0.1:{}", s.port);
     let mut attempts: Vec<(&str, Option<&str>, Option<&Path>, String)> = Vec::new();
     if let Some(k) = key.as_deref() {
@@ -811,18 +901,30 @@ pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
     let mut errors: Vec<String> = Vec::new();
     let mut unregistered = false;
     for (host, user, k, remote) in attempts {
+        if !tunnel().lock().unwrap().want {
+            return Err("Đã tắt truy cập từ xa.".to_string());
+        }
         if unregistered && k.is_some() {
             continue;
         }
         match attempt_tunnel(host, user, k, &remote) {
             Ok((child, u)) => {
+                let mut t = tunnel().lock().unwrap();
+                if !t.want {
+                    let mut c = child;
+                    let _ = c.kill();
+                    let _ = c.wait();
+                    return Err("Đã tắt truy cập từ xa.".to_string());
+                }
                 if k.is_some() {
                     serveo_reg().lock().unwrap().clear();
                 }
-                *tunnel().lock().unwrap() = Tunnel { child: Some(child), url: u.clone() };
-                let _ = app.emit("dyllo-event", json!({"type": "tunnel", "url": u}));
-                crate::bus_broadcast(&json!({"type": "tunnel", "url": u}));
-                return Ok(json!({"url": u}));
+                t.child = Some(child);
+                t.url = u.clone();
+                t.status = "on".to_string();
+                t.error.clear();
+                drop(t);
+                return Ok((u, errors.join("; ")));
             }
             Err((reg, err)) => {
                 if let Some(r) = reg {
@@ -833,23 +935,223 @@ pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
             }
         }
     }
-    Err(format!("Không bật được truy cập từ xa ({}). Kiểm tra mạng rồi thử lại.", errors.join("; ")))
+    Err(format!("Serveo từ chối hoặc không kết nối được ({}).", errors.join("; ")))
+}
+
+// Tu bat lai khi ssh/Serveo hết hạn (~30 phút) hoặc mất mạng.
+fn spawn_watchdog() {
+    static ONCE: OnceLock<()> = OnceLock::new();
+    if ONCE.set(()).is_err() {
+        return;
+    }
+    thread::spawn(move || {
+        let mut ticks: u32 = 0;
+        let mut ping_fails: u32 = 0;
+        let mut fails: u32 = 0;
+        let mut next_try = Instant::now();
+        let mut last_url = String::new();
+        let mut last_notified = String::new();
+        loop {
+            thread::sleep(Duration::from_secs(5));
+            let app = match APP.get() {
+                Some(a) => a.clone(),
+                None => continue,
+            };
+            let alive;
+            let url;
+            {
+                let mut t = tunnel().lock().unwrap();
+                if !t.want {
+                    ticks = 0;
+                    ping_fails = 0;
+                    fails = 0;
+                    next_try = Instant::now();
+                    last_url.clear();
+                    last_notified.clear();
+                    continue;
+                }
+                alive = match t.child.as_mut() {
+                    Some(c) => match c.try_wait() {
+                        Ok(None) => true,
+                        _ => {
+                            let _ = c.kill();
+                            let _ = c.wait();
+                            t.child = None;
+                            false
+                        }
+                    },
+                    None => false,
+                };
+                if !alive {
+                    t.child = None;
+                    t.url.clear();
+                    if t.status != "error" && t.status != "restarting" {
+                        t.status = "restarting".to_string();
+                        t.error.clear();
+                    }
+                }
+                url = t.url.clone();
+            }
+            if alive {
+                last_url = url.clone();
+                fails = 0;
+                next_try = Instant::now();
+                ticks = ticks.wrapping_add(1);
+                if ticks % 6 == 0 {
+                    let token = served().lock().unwrap().as_ref().map(|s| s.token.clone()).unwrap_or_default();
+                    let name = tunnel_name(&token);
+                    let fixed_base = format!("https://{name}.serveousercontent.com");
+                    // Dang chay lien ket tam: thinh thoang thu lai ten co dinh.
+                    if !url.starts_with(&fixed_base) && serveo_reg().lock().unwrap().is_empty() {
+                        let sinfo = served().lock().unwrap().clone();
+                        if let (Some(s), Some(key)) = (sinfo, ensure_serveo_key()) {
+                            match try_fixed_host(s.port, &key, &name) {
+                                Ok((new_child, new_u)) => {
+                                    let mut t = tunnel().lock().unwrap();
+                                    if t.want {
+                                        if let Some(mut old) = t.child.replace(new_child) {
+                                            let _ = old.kill();
+                                            let _ = old.wait();
+                                        }
+                                        t.url = new_u.clone();
+                                        t.status = "on".to_string();
+                                        t.error.clear();
+                                        drop(t);
+                                        serveo_reg().lock().unwrap().clear();
+                                        last_url = new_u.clone();
+                                        ticks = 0;
+                                        ping_fails = 0;
+                                        let msg = format!("Đã khôi phục liên kết cố định: {new_u}/t/{token}");
+                                        emit_tunnel(Some(&app), &new_u, true, "on", "", &msg);
+                                        continue;
+                                    }
+                                    let mut c = new_child;
+                                    let _ = c.kill();
+                                    let _ = c.wait();
+                                }
+                                Err((Some(reg), _)) => {
+                                    *serveo_reg().lock().unwrap() = reg;
+                                }
+                                Err((None, _)) => {}
+                            }
+                        }
+                    }
+                    if tunnel_alive(&url) {
+                        ping_fails = 0;
+                    } else {
+                        ping_fails += 1;
+                        if ping_fails >= 2 {
+                            ping_fails = 0;
+                            let mut t = tunnel().lock().unwrap();
+                            if t.want {
+                                if let Some(mut c) = t.child.take() {
+                                    let _ = c.kill();
+                                    let _ = c.wait();
+                                    t.url.clear();
+                                    t.status = "restarting".to_string();
+                                    t.error.clear();
+                                }
+                            }
+                        }
+                    }
+                }
+                continue;
+            }
+            if Instant::now() < next_try {
+                continue;
+            }
+            emit_tunnel(Some(&app), "", true, "restarting", "", "");
+            match attempt_start() {
+                Ok((u, note)) => {
+                    fails = 0;
+                    last_notified.clear();
+                    let mut msg = String::new();
+                    if !last_url.is_empty() && last_url != u {
+                        let token = served().lock().unwrap().as_ref().map(|s| s.token.clone()).unwrap_or_default();
+                        let why = if note.is_empty() {
+                            String::new()
+                        } else {
+                            format!(" Lý do: {note}.")
+                        };
+                        msg = format!("Serveo không nhận lại liên kết cũ.{why} Liên kết tạm mới: {u}/t/{token}. App sẽ tự thử lại liên kết cố định.");
+                    }
+                    last_url = u.clone();
+                    emit_tunnel(Some(&app), &u, true, "on", "", &msg);
+                }
+                Err(e) => {
+                    let was_told = e == last_notified || e == "Đã tắt truy cập từ xa.";
+                    fails = fails.saturating_add(1);
+                    let wait = match fails {
+                        1 => 5,
+                        2 => 10,
+                        3 => 20,
+                        _ => 30,
+                    };
+                    next_try = Instant::now() + Duration::from_secs(wait);
+                    {
+                        let mut t = tunnel().lock().unwrap();
+                        t.status = "error".to_string();
+                        t.error = e.clone();
+                    }
+                    let msg = if was_told {
+                        String::new()
+                    } else {
+                        last_notified = e.clone();
+                        format!("Serveo từ chối hoặc lỗi: {e} App sẽ tự thử lại sau {wait} giây.")
+                    };
+                    emit_tunnel(Some(&app), "", true, "error", &e, &msg);
+                }
+            }
+        }
+    });
+}
+
+pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
+    {
+        let mut t = tunnel().lock().unwrap();
+        t.want = true;
+        if !t.url.is_empty() && t.child.is_some() {
+            return Ok(json!({"url": t.url}));
+        }
+        t.status = "starting".to_string();
+        t.error.clear();
+    }
+    spawn_watchdog();
+    match attempt_start() {
+        Ok((u, note)) => {
+            let mut msg = String::new();
+            if !note.is_empty() && serveo_reg().lock().unwrap().is_empty() {
+                let token = served().lock().unwrap().as_ref().map(|s| s.token.clone()).unwrap_or_default();
+                msg = format!("Serveo không nhận tên cố định ({note}). Đang dùng liên kết tạm: {u}/t/{token}. App sẽ tự thử lại liên kết cố định.");
+            }
+            emit_tunnel(Some(app), &u, true, "on", "", &msg);
+            Ok(json!({"url": u}))
+        }
+        Err(e) => {
+            {
+                let mut t = tunnel().lock().unwrap();
+                t.status = "error".to_string();
+                t.error = e.clone();
+            }
+            emit_tunnel(Some(app), "", true, "error", &e, "");
+            Err(e)
+        }
+    }
 }
 
 pub fn tunnel_stop() {
-    let mut t = tunnel().lock().unwrap();
-    if let Some(mut c) = t.child.take() {
-        let _ = c.kill();
-        let _ = c.wait();
-    }
-    let old = t.url.clone();
-    t.url.clear();
-    if !old.is_empty() {
-        if let Some(app) = APP.get() {
-            let _ = app.emit("dyllo-event", json!({"type": "tunnel", "url": ""}));
+    {
+        let mut t = tunnel().lock().unwrap();
+        t.want = false;
+        if let Some(mut c) = t.child.take() {
+            let _ = c.kill();
+            let _ = c.wait();
         }
-        crate::bus_broadcast(&json!({"type": "tunnel", "url": ""}));
+        t.url.clear();
+        t.status.clear();
+        t.error.clear();
     }
+    emit_tunnel(APP.get(), "", false, "", "", "");
 }
 
 #[allow(dead_code)]

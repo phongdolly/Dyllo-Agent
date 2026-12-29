@@ -759,7 +759,7 @@ function askConfirm(title, text, okLabel) {
   });
 }
 
-let webInfo = { running: false, local: '', lan: '', token: '', tunnel: '', serveo_register: '' };
+let webInfo = { running: false, local: '', lan: '', token: '', tunnel: '', tunnel_on: false, tunnel_status: '', tunnel_error: '', serveo_register: '' };
 function renderWebInfo() {
   const box = $('#web-info');
   if (!box) return;
@@ -767,14 +767,17 @@ function renderWebInfo() {
     box.innerHTML = 'Máy chủ web đang tắt.';
     return;
   }
+  const on = !!webInfo.tunnel_on || !!webInfo.tunnel;
   let h = '<div class="web-row"><b>Trên máy này:</b> <code>' + esc(webInfo.local) + '</code></div>';
   if (webInfo.lan) h += '<div class="web-row"><b>Cùng Wi-Fi (điện thoại):</b> <code>' + esc(webInfo.lan) + '</code></div>';
   if (webInfo.tunnel) h += '<div class="web-row"><b>Từ xa (mạng khác, 4G):</b> <code>' + esc(webInfo.tunnel + '/t/' + webInfo.token) + '</code></div>';
-  else h += '<div class="web-row web-dim">Từ xa: chưa bật. Bấm “Bật truy cập từ xa” (miễn phí, không cần tài khoản).</div>';
-  if (webInfo.serveo_register) h += '<div class="web-row web-dim">Muốn nhanh, tên cố định và không hết hạn? Bấm “Đăng ký Serveo” (1 lần, miễn phí), đăng nhập Google/GitHub rồi thêm khóa. Xong thì tắt và bật lại truy cập từ xa.</div>';
+  if (on && webInfo.tunnel_status === 'restarting') h += '<div class="web-row web-dim">Serveo đang bật lại liên kết…</div>';
+  if (on && webInfo.tunnel_error) h += '<div class="web-row web-err"><b>Serveo lỗi:</b> ' + esc(webInfo.tunnel_error) + ' App đang tự thử lại.</div>';
+  if (!on && !webInfo.tunnel) h += '<div class="web-row web-dim">Từ xa: chưa bật. Bấm “Bật truy cập từ xa” (miễn phí, không cần tài khoản).</div>';
+  if (webInfo.serveo_register) h += '<div class="web-row web-dim">Muốn tên cố định? Bấm “Đăng ký Serveo” (1 lần, miễn phí), đăng nhập Google/GitHub rồi thêm khóa. Xong thì tắt và bật lại truy cập từ xa. App tự bật lại liên kết khi Serveo hết hạn (~30 phút).</div>';
   box.innerHTML = h;
   const tb = $('#tunnel-toggle');
-  if (tb && !tb.disabled) tb.textContent = webInfo.tunnel ? 'Tắt truy cập từ xa' : 'Bật truy cập từ xa (miễn phí)';
+  if (tb && !tb.disabled) tb.textContent = on ? 'Tắt truy cập từ xa' : 'Bật truy cập từ xa (miễn phí)';
   const sr = $('#serveo-reg');
   if (sr) sr.classList.toggle('hidden', !webInfo.serveo_register);
 }
@@ -1021,8 +1024,12 @@ function handleEvent(ev) {
     return;
   }
   if (ev.type === 'tunnel') {
-    webInfo.tunnel = ev.url || '';
+    if (typeof ev.on === 'boolean') webInfo.tunnel_on = ev.on;
+    if (typeof ev.url === 'string' && (ev.url || !ev.on)) webInfo.tunnel = ev.url;
+    if (typeof ev.status === 'string') webInfo.tunnel_status = ev.status;
+    if (typeof ev.error === 'string') webInfo.tunnel_error = ev.error;
     renderWebInfo();
+    if (ev.notify && ev.message) toast(ev.message, 9000);
     return;
   }
   if (ev.chat_id && activeChatId && ev.chat_id !== activeChatId) return;
@@ -1498,9 +1505,12 @@ function bindUi() {
   };
   $('#tunnel-toggle').onclick = async () => {
     const b = $('#tunnel-toggle');
-    if (webInfo.tunnel) {
+    if (webInfo.tunnel_on || webInfo.tunnel) {
       try { await invoke('tunnel_stop'); } catch (e) {}
       webInfo.tunnel = '';
+      webInfo.tunnel_on = false;
+      webInfo.tunnel_status = '';
+      webInfo.tunnel_error = '';
       renderWebInfo();
       toast('Đã tắt truy cập từ xa');
       return;

@@ -664,6 +664,7 @@ svg.gear { stroke-width: 1.8; }
 .web-row b { color: var(--text); font-weight: 600; }
 .web-row code { display: block; font-family: var(--mono); font-size: 10.5px; color: var(--accent-2); word-break: break-all; user-select: text; }
 .web-row.web-dim { color: var(--text-3); }
+.web-row.web-err { color: #fca5a5; }
 .web-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .web-box small { font-size: 10.5px; color: var(--text-3); line-height: 1.5; }
 
