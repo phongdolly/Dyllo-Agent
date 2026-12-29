@@ -20,7 +20,7 @@ Dyllo Agent có thể:
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.9.5_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.9.6_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -79,7 +79,7 @@ App lưu lịch sử trong `%APPDATA%\Dyllo Agent\chats.json`. Lịch sử dùng
 **Web, điện thoại và chạy nền**
 
 - App tự chạy máy chủ web nội bộ ở cổng `4870` (cấu hình `web_port`). Mở **Cài đặt → MÁY CHỦ WEB & ĐIỆN THOẠI** để xem liên kết trên máy, liên kết cùng Wi-Fi cho điện thoại và mã truy cập.
-- Bấm **Bật truy cập từ xa (miễn phí)** để tạo liên kết công khai qua SSH (serveo.net, dự phòng localhost.run). App dùng `ssh.exe` có sẵn trong Windows 10/11. Chỉ cần token của bạn ở meoai.top; không cần thẻ. Liên kết có dạng `https://…/t/<mã>`: mở là vào ngay, không phải nhập mã. Điện thoại tự nhớ mã cho lần sau. Khi tắt app hẳn, liên kết tắt theo. App tự bật lại liên kết khi Serveo hết hạn (khoảng 10 phút chưa đăng ký khóa, khoảng 30 phút có khóa): cùng tên cố định nếu có khóa. Nếu Serveo từ chối hoặc phải đổi liên kết, app báo bằng thông báo Windows và dòng lỗi trong Cài đặt, rồi tự thử lại. Bấm **Đăng ký Serveo (nhanh, tên cố định)** để có tên cố định: đăng nhập Google/GitHub một lần để thêm khóa tự tạo, rồi tắt và bật lại truy cập từ xa. Serveo miễn phí có trang cảnh báo của Serveo, bấm “Continue to Site” là vào.
+- Bấm **Bật truy cập từ xa (miễn phí)** để tạo liên kết công khai qua SSH (serveo.net, dự phòng localhost.run). App dùng `ssh.exe` có sẵn trong Windows 10/11. Chỉ cần token của bạn ở meoai.top; không cần thẻ. Liên kết có dạng `https://…/t/<mã>`: mở là vào ngay, không phải nhập mã. Điện thoại tự nhớ mã cho lần sau. Khi tắt app hẳn, liên kết tắt theo. App nhớ trạng thái đang bật trong `config.json` (`tunnel_on`): mở lại app hoặc cài bản mới thì tự bật lại truy cập từ xa, giữ nguyên liên kết cố định. Bấm tắt trong Cài đặt thì app mới thôi tự bật. App tự bật lại liên kết khi Serveo hết hạn (khoảng 10 phút chưa đăng ký khóa, khoảng 30 phút có khóa): cùng tên cố định nếu có khóa. Nếu Serveo từ chối hoặc phải đổi liên kết, app báo bằng thông báo Windows và dòng lỗi trong Cài đặt, rồi tự thử lại. Bấm **Đăng ký Serveo (nhanh, tên cố định)** để có tên cố định: đăng nhập Google/GitHub một lần để thêm khóa tự tạo, rồi tắt và bật lại truy cập từ xa. Serveo miễn phí có trang cảnh báo của Serveo, bấm “Continue to Site” là vào.
 - Đóng cửa sổ app: app thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Bấm đúp biểu tượng khay để mở lại. Chọn **Thoát hẳn** trong menu chuột phải của biểu tượng khay để tắt hẳn.
 - Giao diện web có đủ: danh sách dự án, chat, gửi tin, dừng, duyệt lệnh, đổi model `auto`.
 
@@ -117,7 +117,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.9.5_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.9.6_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

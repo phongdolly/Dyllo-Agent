@@ -161,7 +161,8 @@ pub fn open_local_ui(app: &AppHandle) {
 }
 
 pub fn shutdown() {
-    tunnel_stop();
+    // Tat app khong phai la tat truy cap tu xa: giu nguyen tunnel_on de lan mo sau tu bat lai.
+    stop_tunnel(false);
 }
 
 // ---------------------------------------------------------------------------
@@ -1110,6 +1111,12 @@ pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
     {
         let mut t = tunnel().lock().unwrap();
         t.want = true;
+        // Nho trang thai dang bat de lan mo app sau tu bat lai.
+        let mut cfg = load_config();
+        if !cfg.tunnel_on {
+            cfg.tunnel_on = true;
+            let _ = save_config(&cfg);
+        }
         if !t.url.is_empty() && t.child.is_some() {
             return Ok(json!({"url": t.url}));
         }
@@ -1140,6 +1147,12 @@ pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
 }
 
 pub fn tunnel_stop() {
+    stop_tunnel(true);
+}
+
+// persist = true: nguoi dung bam tat trong Cai dat, nho trang thai tat.
+// persist = false: chi tat tien trinh ssh khi thoat app.
+fn stop_tunnel(persist: bool) {
     {
         let mut t = tunnel().lock().unwrap();
         t.want = false;
@@ -1150,6 +1163,13 @@ pub fn tunnel_stop() {
         t.url.clear();
         t.status.clear();
         t.error.clear();
+    }
+    if persist {
+        let mut cfg = load_config();
+        if cfg.tunnel_on {
+            cfg.tunnel_on = false;
+            let _ = save_config(&cfg);
+        }
     }
     emit_tunnel(APP.get(), "", false, "", "", "");
 }

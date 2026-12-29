@@ -16,7 +16,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.9.5";
+const VERSION: &str = "1.9.6";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -46,6 +46,8 @@ struct Config {
     web_port: u16,
     #[serde(default)]
     web_token: String,
+    #[serde(default)]
+    tunnel_on: bool,
 }
 
 fn default_true() -> bool {
@@ -97,6 +99,7 @@ impl Default for Config {
             web_enabled: true,
             web_port: 4870,
             web_token: String::new(),
+            tunnel_on: false,
         }
     }
 }
@@ -154,6 +157,9 @@ fn load_config() -> Config {
             if let Some(v) = data.get("web_token").and_then(|v| v.as_str()) {
                 cfg.web_token = v.trim().to_string();
             }
+            if let Some(v) = data.get("tunnel_on").and_then(|v| v.as_bool()) {
+                cfg.tunnel_on = v;
+            }
         }
     }
     if cfg.web_token.is_empty() {
@@ -190,6 +196,7 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         "web_enabled": cfg.web_enabled,
         "web_port": cfg.web_port,
         "web_token": cfg.web_token.trim(),
+        "tunnel_on": cfg.tunnel_on,
     });
     let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     fs::write(config_path(), text + "\n").map_err(|e| format!("Không ghi được config.json: {e}"))
@@ -2118,7 +2125,14 @@ pub fn run() {
             if let Err(e) = setup_tray(app) {
                 eprintln!("Không tạo được biểu tượng khay: {e}");
             }
-            server::start(handle, setup_state.clone());
+            server::start(handle.clone(), setup_state.clone());
+            // Lan truoc dang bat truy cap tu xa: tu bat lai de lien ket co dinh khong chet.
+            if cfg.tunnel_on && cfg.web_enabled {
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    let _ = server::tunnel_start(&h);
+                });
+            }
             Ok(())
         })
         .on_window_event(|window, event| {
