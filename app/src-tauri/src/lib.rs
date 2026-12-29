@@ -2149,6 +2149,7 @@ async fn install_update(app: AppHandle, url: String) -> Result<(), String> {
         return Err("Liên kết cập nhật không hợp lệ.".to_string());
     }
     let setup = std::env::temp_dir().join("DylloAgent-update-setup.exe");
+    let _ = fs::remove_file(&setup);
     let p2 = setup.clone();
     tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
         let agent = ureq::AgentBuilder::new()
@@ -2176,15 +2177,18 @@ async fn install_update(app: AppHandle, url: String) -> Result<(), String> {
     let exe = std::env::current_exe().map_err(|e| e.to_string())?;
     let setup_s = setup.to_string_lossy().to_string();
     let app_s = exe.to_string_lossy().to_string();
-    // Cho app tat han, chay setup im lang, roi mo lai app.
-    let script = format!(
-        "ping -n 3 127.0.0.1 >nul & \"{}\" /S & ping -n 3 127.0.0.1 >nul & start \"\" \"{}\" & del /q \"{}\"",
+    // Cho app tat han, chay setup im lang, roi mo lai app. Dung tep .cmd de khong loi dau nhay.
+    let bat = std::env::temp_dir().join("DylloAgent-update.cmd");
+    let bat_body = format!(
+        "@echo off\r\nping -n 3 127.0.0.1 >nul\r\n\"{}\" /S\r\nping -n 3 127.0.0.1 >nul\r\nstart \"\" \"{}\"\r\ndel /q \"{}\"\r\n",
         setup_s, app_s, setup_s
     );
+    fs::write(&bat, bat_body).map_err(|e| format!("Không tạo được tệp cập nhật: {e}"))?;
     #[cfg(windows)]
     {
         let mut cmd = Command::new("cmd");
-        cmd.args(["/C", &script])
+        cmd.arg("/C")
+            .arg(&bat)
             .stdin(Stdio::null())
             .stdout(Stdio::null())
             .stderr(Stdio::null());
