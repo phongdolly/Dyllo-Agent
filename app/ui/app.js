@@ -1597,7 +1597,6 @@ async function boot() {
   } catch (e) {
     toast('Không đọc được cấu hình: ' + e);
   }
-  $('#tb-version').textContent = 'v' + (settings.version || '');
   $('#sb-version').textContent = 'v' + (settings.version || '');
   bindUi();
   await listen('dyllo-event', (e) => handleEvent(e.payload));
