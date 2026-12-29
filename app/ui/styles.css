@@ -651,6 +651,7 @@ svg.gear { stroke-width: 1.8; }
 .field small { font-size: 11px; color: var(--text-3); line-height: 1.5; }
 .key-row { display: flex; gap: 8px; align-items: stretch; }
 .key-row input { flex: 1; min-width: 0; }
+.key-row select { flex: 1; min-width: 0; width: auto; }
 #prompt-input { width: 100%; background: #080e1a; border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-size: 13.5px; }
 #prompt-input:focus { border-color: rgba(62,139,255,.65); }
 .small-modal { width: 420px; }

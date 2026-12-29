@@ -16,7 +16,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.9.1";
+const VERSION: &str = "1.9.2";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -1962,6 +1962,21 @@ fn tunnel_stop() {
 }
 
 #[tauri::command]
+fn serveo_register() -> Result<(), String> {
+    let url = server::serveo_register_url();
+    if url.is_empty() {
+        return Err("Chưa có liên kết đăng ký Serveo. Hãy bấm “Bật truy cập từ xa” trước.".to_string());
+    }
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", "start", "", url.as_str()]);
+        no_window(&mut cmd).spawn().map_err(|e| e.to_string())?;
+    }
+    Ok(())
+}
+
+#[tauri::command]
 fn open_config_dir() -> Result<(), String> {
     let dir = config_dir();
     let _ = fs::create_dir_all(&dir);
@@ -2127,6 +2142,7 @@ pub fn run() {
             server_info,
             tunnel_start,
             tunnel_stop,
+            serveo_register,
             open_config_dir,
             pick_directory,
             pick_files,

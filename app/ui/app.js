@@ -759,7 +759,7 @@ function askConfirm(title, text, okLabel) {
   });
 }
 
-let webInfo = { running: false, local: '', lan: '', token: '', tunnel: '' };
+let webInfo = { running: false, local: '', lan: '', token: '', tunnel: '', serveo_register: '' };
 function renderWebInfo() {
   const box = $('#web-info');
   if (!box) return;
@@ -769,20 +769,34 @@ function renderWebInfo() {
   }
   let h = '<div class="web-row"><b>Trên máy này:</b> <code>' + esc(webInfo.local) + '</code></div>';
   if (webInfo.lan) h += '<div class="web-row"><b>Cùng Wi-Fi (điện thoại):</b> <code>' + esc(webInfo.lan) + '</code></div>';
-  if (webInfo.tunnel) h += '<div class="web-row"><b>Từ xa (mạng khác, 4G):</b> <code>' + esc(webInfo.tunnel + '/?t=' + webInfo.token) + '</code></div>';
+  if (webInfo.tunnel) h += '<div class="web-row"><b>Từ xa (mạng khác, 4G):</b> <code>' + esc(webInfo.tunnel + '/t/' + webInfo.token) + '</code></div>';
   else h += '<div class="web-row web-dim">Từ xa: chưa bật. Bấm “Bật truy cập từ xa” (miễn phí, không cần tài khoản).</div>';
+  if (webInfo.serveo_register) h += '<div class="web-row web-dim">Muốn nhanh, tên cố định và không hết hạn? Bấm “Đăng ký Serveo” (1 lần, miễn phí), đăng nhập Google/GitHub rồi thêm khóa. Xong thì tắt và bật lại truy cập từ xa.</div>';
   box.innerHTML = h;
   const tb = $('#tunnel-toggle');
   if (tb && !tb.disabled) tb.textContent = webInfo.tunnel ? 'Tắt truy cập từ xa' : 'Bật truy cập từ xa (miễn phí)';
+  const sr = $('#serveo-reg');
+  if (sr) sr.classList.toggle('hidden', !webInfo.serveo_register);
 }
 async function refreshWebInfo() {
   try { webInfo = await invoke('server_info'); } catch (e) {}
   renderWebInfo();
 }
+function fillModelSelect(selected) {
+  const sel = $('#set-model');
+  if (!sel) return;
+  const cur = selected || sel.value || settings.model || 'auto';
+  const opts = ['auto'];
+  for (const m of models) if (m && !opts.includes(m)) opts.push(m);
+  if (cur && !opts.includes(cur)) opts.push(cur);
+  sel.innerHTML = opts.map((m) => '<option value="' + esc(m) + '">' +
+    (m === 'auto' ? 'Tự động (router) — chọn model theo việc' : esc(m)) + '</option>').join('');
+  sel.value = opts.includes(cur) ? cur : 'auto';
+}
 function fillSettingsForm() {
   $('#set-base').value = settings.base_url || '';
   $('#set-key').value = settings.api_key || '';
-  $('#set-model').value = settings.model || '';
+  fillModelSelect(settings.model);
   $('#set-reason').value = settings.reasoning || '';
   const st = $('#set-status');
   st.textContent = 'Chưa kiểm tra kết nối.';
@@ -793,6 +807,17 @@ function openSettings() {
   $('#settings-overlay').classList.remove('hidden');
   refreshWebInfo();
   setTimeout(() => $('#set-base').focus(), 40);
+  refreshModels(false, true).then(() => {
+    if (!$('#settings-overlay').classList.contains('hidden')) {
+      const sel = $('#set-model');
+      fillModelSelect(sel ? sel.value : settings.model);
+      const st = $('#set-status');
+      if (models.length && st && st.className !== 'bad') {
+        st.className = 'ok';
+        st.textContent = 'Đã kết nối. Có ' + models.length + ' model.';
+      }
+    }
+  });
 }
 function closeSettings() {
   $('#settings-overlay').classList.add('hidden');
@@ -815,11 +840,9 @@ async function fetchModelsInSettings() {
     renderReasonUi();
     const list = await invoke('fetch_models');
     models = Array.isArray(list) ? list : [];
-    const dl = $('#model-options');
-    dl.innerHTML = models.map((m) => '<option value="' + esc(m) + '"></option>').join('');
+    fillModelSelect(model || models[0] || 'auto');
     st.className = 'ok';
     st.textContent = 'Đã kết nối. Có ' + models.length + ' model.';
-    if (models.length && !$('#set-model').value.trim()) $('#set-model').value = models[0];
   } catch (e) {
     st.className = 'bad';
     st.textContent = 'Lỗi: ' + String(e && e.message ? e.message : e);
@@ -832,7 +855,7 @@ async function saveSettings() {
   const model = $('#set-model').value.trim();
   const reasoning = $('#set-reason').value;
   if (!apiKey) { toast('Nhập API Key trước khi lưu.'); return; }
-  if (!model) { toast('Chọn hoặc nhập model trước khi lưu.'); return; }
+  if (!model) { toast('Chọn model trước khi lưu.'); return; }
   try {
     await invoke('save_settings', { baseUrl, apiKey, model, reasoning });
     settings.base_url = baseUrl;
@@ -1460,11 +1483,19 @@ function bindUi() {
   $('#set-fetch').onclick = fetchModelsInSettings;
   $('#settings-overlay').onclick = (e) => { if (e.target === $('#settings-overlay')) closeSettings(); };
   $('#web-copy').onclick = async () => {
-    const link = webInfo.tunnel ? webInfo.tunnel + '/?t=' + webInfo.token : (webInfo.lan || webInfo.local);
+    const link = webInfo.tunnel ? webInfo.tunnel + '/t/' + webInfo.token : (webInfo.lan || webInfo.local);
     const ok = await copyText(link);
     toast(ok ? 'Đã sao chép liên kết' : 'Không sao chép được');
   };
   $('#open-cfg').onclick = () => { invoke('open_config_dir').catch(() => {}); };
+  $('#serveo-reg').onclick = async () => {
+    try {
+      await invoke('serveo_register');
+      toast('Đã mở trang đăng ký Serveo trong trình duyệt');
+    } catch (e) {
+      toast(String(e && e.message ? e.message : e), 4000);
+    }
+  };
   $('#tunnel-toggle').onclick = async () => {
     const b = $('#tunnel-toggle');
     if (webInfo.tunnel) {
@@ -1484,9 +1515,9 @@ function bindUi() {
       toast(String(e && e.message ? e.message : e), 4500);
     }
     b.disabled = false;
-    renderWebInfo();
+    await refreshWebInfo();
   };
-  ['set-base', 'set-key', 'set-model'].forEach((id) => {
+  ['set-base', 'set-key'].forEach((id) => {
     $('#' + id).addEventListener('keydown', (e) => { if (e.key === 'Enter') saveSettings(); });
   });
 

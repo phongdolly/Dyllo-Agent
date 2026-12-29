@@ -278,11 +278,10 @@
     <div class="field">
       <span>Model</span>
       <div class="key-row">
-        <input id="set-model" type="text" list="model-options" placeholder="Chọn hoặc nhập tên model" spellcheck="false" autocomplete="off">
+        <select id="set-model"></select>
         <button class="btn ghost sm" id="set-fetch" type="button">Lấy danh sách model</button>
       </div>
-      <datalist id="model-options"><option value="auto"></option></datalist>
-      <small id="set-status">Chưa kiểm tra kết nối. Nhập <b>auto</b> để bật bộ định tuyến tự chọn model theo việc.</small>
+      <small id="set-status">Chưa kiểm tra kết nối. Chọn <b>Tự động (router)</b> để bộ định tuyến tự chọn model theo việc.</small>
     </div>
     <label class="field">
       <span>Mức suy luận</span>
@@ -301,6 +300,7 @@
       <div class="web-actions">
         <button class="btn ghost sm" id="web-copy" type="button">Sao chép liên kết</button>
         <button class="btn ghost sm" id="tunnel-toggle" type="button">Bật truy cập từ xa (miễn phí)</button>
+        <button class="btn ghost sm hidden" id="serveo-reg" type="button" title="Đăng nhập Google/GitHub 1 lần để có tên cố định, nhanh hơn">Đăng ký Serveo (nhanh, tên cố định)</button>
         <button class="btn ghost sm" id="open-cfg" type="button">Mở thư mục cấu hình</button>
       </div>
       <small>Đóng cửa sổ app sẽ thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Kỹ năng: tệp <b>.dyllo/skills/*.md</b> trong dự án. MCP: tệp <b>mcp.json</b> trong thư mục cấu hình.</small>

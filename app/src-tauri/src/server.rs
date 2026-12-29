@@ -8,7 +8,7 @@ use serde_json::{json, Value};
 use std::collections::HashMap;
 use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
 use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Mutex, OnceLock};
@@ -40,6 +40,16 @@ static TUNNEL: OnceLock<Mutex<Tunnel>> = OnceLock::new();
 
 fn tunnel() -> &'static Mutex<Tunnel> {
     TUNNEL.get_or_init(|| Mutex::new(Tunnel { child: None, url: String::new() }))
+}
+
+static SERVEO_REG: OnceLock<Mutex<String>> = OnceLock::new();
+
+fn serveo_reg() -> &'static Mutex<String> {
+    SERVEO_REG.get_or_init(|| Mutex::new(String::new()))
+}
+
+pub fn serveo_register_url() -> String {
+    serveo_reg().lock().unwrap().clone()
 }
 
 // ---------------------------------------------------------------------------
@@ -94,9 +104,9 @@ pub fn info(_state: &AppState) -> Value {
     let port = s.as_ref().map(|x| x.port).unwrap_or(0);
     let token = s.as_ref().map(|x| x.token.clone()).unwrap_or_else(|| cfg.web_token.clone());
     let running = s.is_some() && port > 0;
-    let local = if running { format!("http://localhost:{port}/?t={token}") } else { String::new() };
+    let local = if running { format!("http://localhost:{port}/t/{token}") } else { String::new() };
     let lan = if running {
-        lan_ip().map(|ip| format!("http://{ip}:{port}/?t={token}")).unwrap_or_default()
+        lan_ip().map(|ip| format!("http://{ip}:{port}/t/{token}")).unwrap_or_default()
     } else {
         String::new()
     };
@@ -108,6 +118,7 @@ pub fn info(_state: &AppState) -> Value {
         "local": local,
         "lan": lan,
         "tunnel": tun,
+        "serveo_register": serveo_register_url(),
         "web_enabled": cfg.web_enabled
     })
 }
@@ -115,7 +126,7 @@ pub fn info(_state: &AppState) -> Value {
 pub fn open_local_ui(app: &AppHandle) {
     let s = served().lock().unwrap().clone();
     let url = match s {
-        Some(v) if v.port > 0 => format!("http://localhost:{}/?t={}", v.port, v.token),
+        Some(v) if v.port > 0 => format!("http://localhost:{}/t/{}", v.port, v.token),
         _ => return,
     };
     #[cfg(windows)]
@@ -303,7 +314,11 @@ fn notify_chats_changed(changed_chat: Option<&str>) {
 
 fn route(stream: &mut TcpStream, req: Req, state: AppState) {
     let path = req.path.as_str();
-    if req.method == "GET" && (path == "/" || path == "/index.html") {
+    let token_page = path
+        .strip_prefix("/t/")
+        .map(|r| !r.is_empty() && !r.trim_end_matches('/').contains('/'))
+        .unwrap_or(false);
+    if req.method == "GET" && (path == "/" || path == "/index.html" || token_page) {
         respond(stream, 200, "text/html; charset=utf-8", WEBUI.as_bytes());
         return;
     }
@@ -524,7 +539,7 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
 }
 
 // ---------------------------------------------------------------------------
-// Cau noi ra internet mien phi (SSH reverse tunnel: serveo.net, localhost.run)
+// Cau noi ra internet mien phi (SSH reverse tunnel: localhost.run, du phong serveo.net)
 // ---------------------------------------------------------------------------
 
 fn ssh_exe() -> String {
@@ -569,7 +584,11 @@ fn extract_tunnel_url(s: &str) -> Option<String> {
             .find(|c: char| c.is_whitespace() || c == '|' || c == '"' || c == '\'' || c == ',' || c == ')')
             .unwrap_or(tail.len());
         let u = tail[..end].trim_end_matches(&['.', ',', ')'][..]);
-        if u.ends_with(".serveousercontent.com") || u.ends_with(".lhr.life") || u.ends_with(".trycloudflare.com") {
+        if u.ends_with(".serveousercontent.com")
+            || u.ends_with(".serveo.net")
+            || u.ends_with(".lhr.life")
+            || u.ends_with(".trycloudflare.com")
+        {
             return Some(u.to_string());
         }
         rest = &tail[8..];
@@ -585,6 +604,7 @@ fn tunnel_alive(url: &str) -> bool {
     match agent
         .get(&format!("{url}/api/ping"))
         .set("User-Agent", &format!("Dyllo-Agent/{VERSION}"))
+        .set("serveo-skip-browser-warning", "true")
         .call()
     {
         Ok(r) => r.status() == 200,
@@ -592,10 +612,78 @@ fn tunnel_alive(url: &str) -> bool {
     }
 }
 
-fn spawn_ssh_tunnel(host: &str, user: Option<&str>, port: u16) -> Result<(Child, mpsc::Receiver<String>), String> {
+fn ssh_keygen_exe() -> String {
+    #[cfg(windows)]
+    {
+        if let Ok(root) = std::env::var("SystemRoot") {
+            let p = PathBuf::from(&root)
+                .join("System32")
+                .join("OpenSSH")
+                .join("ssh-keygen.exe");
+            if p.is_file() {
+                return p.to_string_lossy().to_string();
+            }
+        }
+    }
+    "ssh-keygen".to_string()
+}
+
+fn ensure_serveo_key() -> Option<PathBuf> {
+    let dir = std::env::var("APPDATA")
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .map(|v| PathBuf::from(v).join("Dyllo Agent"))
+        .unwrap_or_else(|| PathBuf::from("."));
+    let _ = std::fs::create_dir_all(&dir);
+    let key = dir.join("serveo_key");
+    if !key.is_file() {
+        let mut cmd = Command::new(ssh_keygen_exe());
+        cmd.arg("-t")
+            .arg("ed25519")
+            .arg("-N")
+            .arg("")
+            .arg("-C")
+            .arg("dyllo-agent")
+            .arg("-f")
+            .arg(&key)
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        #[cfg(windows)]
+        {
+            use std::os::windows::process::CommandExt;
+            cmd.creation_flags(0x0800_0000);
+        }
+        if cmd.status().map(|s| s.success()).unwrap_or(false) && key.is_file() {
+            return Some(key);
+        }
+        return None;
+    }
+    Some(key)
+}
+
+fn extract_registration_url(s: &str) -> Option<String> {
+    let s = strip_ansi(s);
+    let i = s.find("https://console.serveo.net/ssh/keys?add=")?;
+    let tail = &s[i..];
+    let end = tail
+        .find(|c: char| c.is_whitespace() || c == '"' || c == '\'')
+        .unwrap_or(tail.len());
+    Some(tail[..end].trim_end_matches(&['.', ',', ')'][..]).to_string())
+}
+
+fn spawn_ssh_tunnel(
+    host: &str,
+    user: Option<&str>,
+    key: Option<&Path>,
+    remote: &str,
+) -> Result<(Child, mpsc::Receiver<String>), String> {
     let mut cmd = Command::new(ssh_exe());
     if let Some(u) = user {
         cmd.arg("-l").arg(u);
+    }
+    if let Some(k) = key {
+        cmd.arg("-i").arg(k).args(["-o", "IdentitiesOnly=yes"]);
     }
     cmd.arg("-T")
         .args(["-o", "StrictHostKeyChecking=accept-new"])
@@ -605,7 +693,7 @@ fn spawn_ssh_tunnel(host: &str, user: Option<&str>, port: u16) -> Result<(Child,
         .args(["-o", "ServerAliveInterval=15"])
         .args(["-o", "ExitOnForwardFailure=yes"])
         .arg("-R")
-        .arg(format!("80:127.0.0.1:{port}"))
+        .arg(remote)
         .arg(host)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
@@ -629,13 +717,68 @@ fn spawn_ssh_tunnel(host: &str, user: Option<&str>, port: u16) -> Result<(Child,
         thread::spawn(move || {
             use std::io::{BufRead, BufReader};
             for line in BufReader::new(r).lines().map_while(|l| l.ok()) {
+                if let Some(reg) = extract_registration_url(&line) {
+                    let _ = tx.send(format!("reg:{reg}"));
+                }
                 if let Some(u) = extract_tunnel_url(&line) {
-                    let _ = tx.send(u);
+                    let _ = tx.send(format!("url:{u}"));
                 }
             }
         });
     }
     Ok((child, rx))
+}
+
+fn attempt_tunnel(
+    host: &str,
+    user: Option<&str>,
+    key: Option<&Path>,
+    remote: &str,
+) -> Result<(Child, String), (Option<String>, String)> {
+    let (mut child, rx) = spawn_ssh_tunnel(host, user, key, remote).map_err(|e| (None, e))?;
+    let mut url: Option<String> = None;
+    let mut waited = 0u64;
+    while waited < 25_000 {
+        match rx.recv_timeout(Duration::from_millis(500)) {
+            Ok(msg) => {
+                if let Some(reg) = msg.strip_prefix("reg:") {
+                    let _ = child.kill();
+                    let _ = child.wait();
+                    return Err((Some(reg.to_string()), "Serveo: khóa chưa đăng ký".to_string()));
+                }
+                if let Some(u) = msg.strip_prefix("url:") {
+                    url = Some(u.to_string());
+                    break;
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Timeout) => {
+                waited += 500;
+                if let Ok(Some(_)) = child.try_wait() {
+                    let _ = child.wait();
+                    return Err((None, format!("{host}: ssh thoát sớm")));
+                }
+            }
+            Err(mpsc::RecvTimeoutError::Disconnected) => break,
+        }
+    }
+    if let Some(u) = url {
+        for _ in 0..20 {
+            if tunnel_alive(&u) {
+                return Ok((child, u));
+            }
+            if let Ok(Some(_)) = child.try_wait() {
+                break;
+            }
+            thread::sleep(Duration::from_millis(1000));
+        }
+        let _ = child.kill();
+        let _ = child.wait();
+        Err((None, format!("{host}: không mở được liên kết")))
+    } else {
+        let _ = child.kill();
+        let _ = child.wait();
+        Err((None, format!("{host}: không có liên kết")))
+    }
 }
 
 pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
@@ -650,57 +793,45 @@ pub fn tunnel_start(app: &AppHandle) -> Result<Value, String> {
             return Ok(json!({"url": t.url}));
         }
     }
-    let candidates: [(&str, Option<&str>); 2] = [("serveo.net", None), ("localhost.run", Some("nokey"))];
+    let key = ensure_serveo_key();
+    let short: String = s.token.chars().filter(|c| c.is_ascii_alphanumeric()).take(12).collect();
+    let name = if short.is_empty() {
+        "dyllo-agent".to_string()
+    } else {
+        format!("dyllo-{}", short.to_lowercase())
+    };
+    let plain = format!("80:127.0.0.1:{}", s.port);
+    let mut attempts: Vec<(&str, Option<&str>, Option<&Path>, String)> = Vec::new();
+    if let Some(k) = key.as_deref() {
+        attempts.push(("serveo.net", None, Some(k), format!("{name}:80:127.0.0.1:{}", s.port)));
+        attempts.push(("serveo.net", None, Some(k), plain.clone()));
+    }
+    attempts.push(("serveo.net", None, None, plain.clone()));
+    attempts.push(("localhost.run", Some("nokey"), None, plain));
     let mut errors: Vec<String> = Vec::new();
-    for (host, user) in candidates {
-        let (mut child, rx) = match spawn_ssh_tunnel(host, user, s.port) {
-            Ok(v) => v,
-            Err(e) => {
-                errors.push(e);
-                continue;
+    let mut unregistered = false;
+    for (host, user, k, remote) in attempts {
+        if unregistered && k.is_some() {
+            continue;
+        }
+        match attempt_tunnel(host, user, k, &remote) {
+            Ok((child, u)) => {
+                if k.is_some() {
+                    serveo_reg().lock().unwrap().clear();
+                }
+                *tunnel().lock().unwrap() = Tunnel { child: Some(child), url: u.clone() };
+                let _ = app.emit("dyllo-event", json!({"type": "tunnel", "url": u}));
+                crate::bus_broadcast(&json!({"type": "tunnel", "url": u}));
+                return Ok(json!({"url": u}));
             }
-        };
-        // Cho ssh in ra lien ket (toi da 30 giay).
-        let mut url: Option<String> = None;
-        let mut waited = 0u64;
-        while waited < 30_000 {
-            match rx.recv_timeout(Duration::from_millis(500)) {
-                Ok(u) => {
-                    url = Some(u);
-                    break;
+            Err((reg, err)) => {
+                if let Some(r) = reg {
+                    *serveo_reg().lock().unwrap() = r;
+                    unregistered = true;
                 }
-                Err(mpsc::RecvTimeoutError::Timeout) => {
-                    waited += 500;
-                    if let Ok(Some(_)) = child.try_wait() {
-                        break;
-                    }
-                }
-                Err(_) => break,
+                errors.push(err);
             }
         }
-        // Kiem tra lien ket that su mo duoc may chu web.
-        let mut good: Option<String> = None;
-        if let Some(u) = url {
-            for _ in 0..20 {
-                if tunnel_alive(&u) {
-                    good = Some(u);
-                    break;
-                }
-                if let Ok(Some(_)) = child.try_wait() {
-                    break;
-                }
-                thread::sleep(Duration::from_millis(1000));
-            }
-        }
-        if let Some(u) = good {
-            *tunnel().lock().unwrap() = Tunnel { child: Some(child), url: u.clone() };
-            let _ = app.emit("dyllo-event", json!({"type": "tunnel", "url": u}));
-            crate::bus_broadcast(&json!({"type": "tunnel", "url": u}));
-            return Ok(json!({"url": u}));
-        }
-        let _ = child.kill();
-        let _ = child.wait();
-        errors.push(format!("{host}: không mở được liên kết"));
     }
     Err(format!("Không bật được truy cập từ xa ({}). Kiểm tra mạng rồi thử lại.", errors.join("; ")))
 }
