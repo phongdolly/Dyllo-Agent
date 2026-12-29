@@ -1,4 +1,5 @@
 // Dyllo Agent - loi agent, cong cu va goi API (Rust).
+#![recursion_limit = "512"]
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
@@ -13,17 +14,26 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod artifacts;
+mod docread;
 mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.14.0";
+const VERSION: &str = "1.15.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
 const MAX_TOOL_OUTPUT: usize = 12000;
 const MAX_PREVIEW_BYTES: u64 = 300_000;
 const EV: &str = "dyllo-event";
+static UNDO_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn now_millis() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
 
 // ---------------------------------------------------------------------------
 // Cau hinh
@@ -220,6 +230,22 @@ struct FileChange {
     before: Option<String>,
 }
 
+#[derive(Clone, Serialize, Deserialize)]
+struct UndoEntry {
+    path: String,
+    existed: bool,
+    backup: Option<String>,
+    after_exists: bool,
+    after_hash: Option<String>,
+}
+
+struct RunUndo {
+    id: String,
+    root: PathBuf,
+    entries: Vec<UndoEntry>,
+    seq: u32,
+}
+
 struct Inner {
     root: Mutex<PathBuf>,
     stop: AtomicBool,
@@ -228,6 +254,7 @@ struct Inner {
     child_pid: Mutex<Option<u32>>,
     chats: Mutex<Vec<Value>>,
     changes: Mutex<Vec<FileChange>>,
+    undo: Mutex<Option<RunUndo>>,
 }
 
 #[derive(Clone)]
@@ -596,6 +623,132 @@ fn generate_suggestions(cfg: &Config, user_text: &str, final_text: &str) -> Vec<
     Vec::new()
 }
 
+const HISTORY_CHARS_TRIGGER: usize = 60_000;
+const HISTORY_KEEP_CHARS: usize = 24_000;
+
+fn message_plain_text(m: &Value) -> String {
+    match m.get("content") {
+        Some(Value::String(s)) => s.clone(),
+        Some(Value::Array(parts)) => parts
+            .iter()
+            .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+            .collect::<Vec<_>>()
+            .join("\n"),
+        _ => String::new(),
+    }
+}
+
+fn message_weight(m: &Value) -> usize {
+    let mut n = message_plain_text(m).chars().count();
+    if let Some(tc) = m.get("tool_calls") {
+        n += tc.to_string().chars().count();
+    }
+    n + 40
+}
+
+fn summarize_history(cfg: &Config, digest: &str) -> String {
+    let msgs = vec![
+        json!({"role": "system", "content": "You compress an old chat history between a user and an AI coding agent. Write a concise summary in the same language as the chat. Keep: the user's goals, decisions, files or paths touched, commands and results, errors, and open tasks. Use short bullet points. Do not invent facts. Reply with plain text only."}),
+        json!({"role": "user", "content": cut_chars(digest, 16_000)}),
+    ];
+    let models: Vec<String> = if cfg.model != "auto" && !cfg.model.is_empty() {
+        vec![cfg.model.clone()]
+    } else {
+        route_models(cfg, &msgs).into_iter().take(2).collect()
+    };
+    for m in models {
+        let body = json!({"model": m, "messages": msgs, "stream": false, "temperature": 0.3, "max_tokens": 700});
+        if let Ok(resp) = api_request(cfg, "POST", "/chat/completions", Some(body), 40) {
+            let content = match resp.pointer("/choices/0/message/content") {
+                Some(Value::String(s)) => s.trim().to_string(),
+                Some(Value::Array(parts)) => parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join("")
+                    .trim()
+                    .to_string(),
+                _ => String::new(),
+            };
+            if !content.is_empty() {
+                return content;
+            }
+        }
+    }
+    String::new()
+}
+
+// Khi lich su qua dai: giu lai cac luot gan day, tom tat phan cu thanh mot ghi chu ngan.
+fn compact_history(cfg: &Config, history: Vec<Value>, _current_text: &str) -> (Vec<Value>, bool) {
+    let total: usize = history.iter().map(message_weight).sum();
+    if total < HISTORY_CHARS_TRIGGER {
+        return (history, false);
+    }
+    let mut suffix = 0usize;
+    let mut split: Option<usize> = None;
+    for i in (0..history.len()).rev() {
+        suffix += message_weight(&history[i]);
+        let is_user = history[i].get("role").and_then(|v| v.as_str()) == Some("user");
+        if is_user && i > 0 && suffix <= HISTORY_KEEP_CHARS {
+            split = Some(i);
+        }
+        if suffix > HISTORY_KEEP_CHARS {
+            break;
+        }
+    }
+    let Some(split) = split else {
+        return (history, false);
+    };
+    let mut digest = String::new();
+    for m in &history[..split] {
+        let role = m.get("role").and_then(|v| v.as_str()).unwrap_or("");
+        let t = message_plain_text(m);
+        if t.trim().is_empty() {
+            continue;
+        }
+        let label = if role == "user" {
+            "Người dùng"
+        } else if role == "assistant" {
+            "Trợ lý"
+        } else {
+            continue;
+        };
+        digest.push_str(&format!("\n{label}: {}\n", cut_chars(t.trim(), 900)));
+        if digest.chars().count() > 14_000 {
+            break;
+        }
+    }
+    let summary = if digest.trim().is_empty() {
+        String::new()
+    } else {
+        summarize_history(cfg, &digest)
+    };
+    let note = if summary.trim().is_empty() {
+        format!(
+            "[Hệ thống đã lược bỏ {} tin nhắn cũ để tiết kiệm token, không có bản tóm tắt.]",
+            split
+        )
+    } else {
+        format!(
+            "[Tóm tắt các lượt trò chuyện trước do hệ thống tạo để tiết kiệm token]\n{}",
+            summary.trim()
+        )
+    };
+    let mut kept: Vec<Value> = history[split..].to_vec();
+    if let Some(first) = kept.first_mut() {
+        if first.get("role").and_then(|v| v.as_str()) == Some("user") {
+            let orig = message_plain_text(first);
+            let joined = if orig.trim().is_empty() {
+                note
+            } else {
+                format!("{}\n\n---\n{}", note, orig)
+            };
+            first["content"] = json!(joined);
+        }
+    }
+    (kept, true)
+}
+
 fn fetch_models_impl(cfg: &Config) -> Result<Vec<String>, String> {
     let data = api_request(cfg, "GET", "/models", None, 60)?;
     let items = data.get("data").cloned().unwrap_or_else(|| data.clone());
@@ -677,6 +830,69 @@ fn tools(_root: &Path) -> Value {
                         "new_text": {"type": "string", "description": "Text to put in its place."}
                     },
                     "required": ["path", "old_text", "new_text"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "search_code",
+                "description": "Search text inside files in the working directory. Returns matching lines as path:line: text. Use this before reading many files.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Text to search for."},
+                        "path": {"type": "string", "description": "Optional file or folder to search in, relative to the working directory. Default '.'"},
+                        "glob": {"type": "string", "description": "Optional file name filter, for example *.rs or *.ts."},
+                        "case_sensitive": {"type": "boolean", "description": "Match upper/lower case when true. Default false."},
+                        "max_results": {"type": "integer", "description": "Maximum matching lines. Default 80, max 200."}
+                    },
+                    "required": ["query"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "find_files",
+                "description": "Find files by a name pattern (glob) in the working directory, for example *.rs, *.ts, src/**/*.py. Returns matching file paths.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "pattern": {"type": "string", "description": "Glob pattern. * matches within one name, ** matches across folders, ? matches one character."},
+                        "path": {"type": "string", "description": "Optional folder or file to search in, relative to the working directory. Default '.'"},
+                        "max_results": {"type": "integer", "description": "Maximum files to return. Default 100, max 300."}
+                    },
+                    "required": ["pattern"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "move_path",
+                "description": "Rename or move a file inside the working directory. Fails if the destination exists. Folders are not supported (use run_command for folders).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Current file path relative to the working directory."},
+                        "new_path": {"type": "string", "description": "New file path relative to the working directory."}
+                    },
+                    "required": ["path", "new_path"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "delete_path",
+                "description": "Permanently delete a file inside the working directory. The app always asks the user for confirmation first. Folders are not supported (use run_command for folders).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "File path relative to the working directory."}
+                    },
+                    "required": ["path"]
                 }
             }
         },
@@ -969,6 +1185,7 @@ fn tools(_root: &Path) -> Value {
 
 const MAX_IMAGE_BYTES: u64 = 8_000_000;
 const MAX_ATTACH_TEXT: usize = 60_000;
+const MAX_DOC_ATTACH: usize = 30_000;
 const MAX_ATTACH_TOTAL: usize = 120_000;
 const ATTACH_SKIP_DIRS: &[&str] = &[
     "node_modules", ".git", "target", "dist", "build", ".next", "__pycache__", ".venv", "venv",
@@ -1216,6 +1433,30 @@ fn attachment_blocks(attachments: &[Value]) -> (String, Vec<Value>) {
                 }
                 let p = Path::new(path_str);
                 let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+                if ["pdf", "docx", "xlsx", "pptx"].contains(&ext.as_str()) {
+                    if size > 25_000_000 {
+                        text.push_str(&format!(
+                            "\n[Tệp đính kèm: {name} ({path_str}) — tệp lớn {size} bytes, không kèm nội dung]\n"
+                        ));
+                        continue;
+                    }
+                    match docread::extract_text(p) {
+                        Ok(doc) => {
+                            let take: String = doc.chars().take(budget.min(MAX_DOC_ATTACH)).collect();
+                            budget = budget.saturating_sub(take.chars().count());
+                            text.push_str(&format!(
+                                "\n[Tệp đính kèm: {name} ({path_str}) — nội dung trích xuất từ .{ext}]\n```\n{take}\n```\n"
+                            ));
+                        }
+                        Err(e) => {
+                            text.push_str(&format!(
+                                "\n[Tệp đính kèm: {name} ({path_str}) — không trích được nội dung .{ext}: {e}]\n"
+                            ));
+                        }
+                    }
+                    continue;
+                }
                 if size > 600_000 {
                     text.push_str(&format!(
                         "\n[Tệp đính kèm: {name} ({path_str}) — tệp lớn {size} bytes, không kèm nội dung]\n"
@@ -1284,13 +1525,33 @@ fn sanitize_history(hist: Vec<Value>) -> Vec<Value> {
         .collect()
 }
 
+fn project_instructions(root: &Path) -> Option<(String, String)> {
+    let candidates = [root.join(".dyllo").join("AGENTS.md"), root.join("AGENTS.md")];
+    for p in candidates {
+        if p.is_file() {
+            if let Ok(raw) = fs::read_to_string(&p) {
+                let t = raw.trim();
+                if !t.is_empty() {
+                    let rel = p.strip_prefix(root).unwrap_or(&p).to_string_lossy().replace('\\', "/");
+                    return Some((rel, cut_chars(t, 12_000)));
+                }
+            }
+        }
+    }
+    None
+}
+
 fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
-    format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+    let mut p = format!(
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Use search_code to find text in the project and find_files to find files by name pattern before reading many files one by one.\n- Use move_path to rename or move a file and delete_path to delete a file. delete_path always asks the user; if the user refuses, do not try another way to delete it.\n- Attached PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files have their text extracted and included in the message; if extraction fails, tell the user what to do.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
-    )
+    );
+    if let Some((rel, text)) = project_instructions(root) {
+        p.push_str(&format!("\n\nProject instructions from {rel} (follow these for this project):\n{text}\n"));
+    }
+    p
 }
 
 // ---------------------------------------------------------------------------
@@ -2638,19 +2899,11 @@ fn tool_create_artifact(app: Option<&AppHandle>, root: &Path, name: &str, args: 
         "create_slides" => "pptx",
         _ => return "LỖI: công cụ không hỗ trợ".into(),
     };
-    let mut path = s("path").replace('\\', "/");
+    let path = s("path").replace('\\', "/");
     if path.is_empty() {
         return "LỖI: thiếu path".into();
     }
-    let low = path.to_lowercase();
-    if !low.ends_with(&format!(".{want_ext}")) {
-        if Path::new(&path).extension().is_none() {
-            path = format!("{path}.{want_ext}");
-        } else {
-            return format!("LỖI: đường dẫn phải kết thúc bằng .{want_ext}");
-        }
-    }
-    let full = match resolve_for_write(root, &path) {
+    let full = match artifact_full_path(root, name, args) {
         Ok(f) => f,
         Err(e) => return e,
     };
@@ -2676,6 +2929,483 @@ fn tool_create_artifact(app: Option<&AppHandle>, root: &Path, name: &str, args: 
     }
 }
 
+fn artifact_full_path(root: &Path, name: &str, args: &Value) -> Result<PathBuf, String> {
+    let want_ext = match name {
+        "create_document" => "docx",
+        "create_spreadsheet" => "xlsx",
+        "create_pdf" => "pdf",
+        "create_slides" => "pptx",
+        _ => return Err("LỖI: công cụ không hỗ trợ".into()),
+    };
+    let mut path = args
+        .get("path")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .replace('\\', "/");
+    if path.is_empty() {
+        return Err("LỖI: thiếu path".into());
+    }
+    let low = path.to_lowercase();
+    if !low.ends_with(&format!(".{want_ext}")) {
+        if Path::new(&path).extension().is_none() {
+            path = format!("{path}.{want_ext}");
+        } else {
+            return Err(format!("LỖI: đường dẫn phải kết thúc bằng .{want_ext}"));
+        }
+    }
+    resolve_for_write(root, &path)
+}
+
+enum GlobTok {
+    Lit(char),
+    Any,
+    Star,
+    DStar,
+}
+
+fn glob_to_tokens(pat: &str) -> Vec<GlobTok> {
+    let cs: Vec<char> = pat.to_lowercase().chars().collect();
+    let mut out: Vec<GlobTok> = Vec::new();
+    let mut i = 0usize;
+    while i < cs.len() {
+        match cs[i] {
+            '*' => {
+                if i + 1 < cs.len() && cs[i + 1] == '*' {
+                    out.push(GlobTok::DStar);
+                    i += 2;
+                    while i < cs.len() && cs[i] == '*' {
+                        i += 1;
+                    }
+                    continue;
+                }
+                out.push(GlobTok::Star);
+            }
+            '?' => out.push(GlobTok::Any),
+            c => out.push(GlobTok::Lit(c)),
+        }
+        i += 1;
+    }
+    out
+}
+
+fn glob_match(pattern: &str, text: &str) -> bool {
+    let toks = glob_to_tokens(pattern);
+    let t: Vec<char> = text.to_lowercase().chars().collect();
+    let m = t.len();
+    let mut prev = vec![false; m + 1];
+    prev[0] = true;
+    for tok in &toks {
+        let mut cur = vec![false; m + 1];
+        match tok {
+            GlobTok::Lit(c) => {
+                for j in 1..=m {
+                    cur[j] = prev[j - 1] && t[j - 1] == *c;
+                }
+            }
+            GlobTok::Any => {
+                for j in 1..=m {
+                    cur[j] = prev[j - 1] && t[j - 1] != '/';
+                }
+            }
+            GlobTok::Star => {
+                cur[0] = prev[0];
+                for j in 1..=m {
+                    cur[j] = prev[j] || (cur[j - 1] && t[j - 1] != '/');
+                }
+            }
+            GlobTok::DStar => {
+                cur[0] = prev[0];
+                for j in 1..=m {
+                    cur[j] = prev[j] || cur[j - 1];
+                }
+            }
+        }
+        prev = cur;
+    }
+    prev[m]
+}
+
+fn walk_files(dir: &Path, depth: usize, out: &mut Vec<PathBuf>) {
+    if depth > 14 || out.len() >= 6000 {
+        return;
+    }
+    let Ok(rd) = fs::read_dir(dir) else { return };
+    let mut entries: Vec<PathBuf> = rd.filter_map(|e| e.ok().map(|e| e.path())).collect();
+    entries.sort();
+    for p in entries {
+        if out.len() >= 6000 {
+            return;
+        }
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if p.is_dir() {
+            if ATTACH_SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            walk_files(&p, depth + 1, out);
+        } else if p.is_file() {
+            out.push(p);
+        }
+    }
+}
+
+fn tool_search_code(root: &Path, query: &str, path: &str, glob: &str, case_sensitive: bool, max_results: i64) -> String {
+    let q = query.trim();
+    if q.is_empty() {
+        return "LỖI: thiếu query".into();
+    }
+    let target = match resolve_in_root(root, if path.trim().is_empty() { "." } else { path }) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let max = max_results.clamp(1, 200) as usize;
+    let mut files: Vec<PathBuf> = Vec::new();
+    if target.is_file() {
+        files.push(target.clone());
+    } else {
+        walk_files(&target, 0, &mut files);
+    }
+    let q_low = q.to_lowercase();
+    let g = glob.trim();
+    let mut out: Vec<String> = Vec::new();
+    let mut total_chars = 0usize;
+    'files: for f in files {
+        let base = f.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if !g.is_empty() && !glob_match(g, &base) {
+            continue;
+        }
+        let Ok(meta) = f.metadata() else { continue };
+        if meta.len() > 2_000_000 {
+            continue;
+        }
+        let Ok(bytes) = fs::read(&f) else { continue };
+        if bytes.iter().take(2048).any(|b| *b == 0) {
+            continue;
+        }
+        let text = String::from_utf8_lossy(&bytes);
+        let rel = f
+            .strip_prefix(root)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        for (idx, line) in text.lines().enumerate() {
+            let hit = if case_sensitive {
+                line.contains(q)
+            } else {
+                line.to_lowercase().contains(&q_low)
+            };
+            if !hit {
+                continue;
+            }
+            let trimmed: String = line.trim().chars().take(220).collect();
+            let entry = format!("{}:{}: {}", rel, idx + 1, trimmed);
+            total_chars += entry.chars().count() + 1;
+            out.push(entry);
+            if out.len() >= max {
+                break 'files;
+            }
+            if total_chars > 12_000 {
+                out.push("... (đã cắt bớt kết quả)".into());
+                break 'files;
+            }
+        }
+    }
+    if out.is_empty() {
+        return format!(
+            "Không tìm thấy kết quả cho \"{}\" trong {}.",
+            q,
+            if path.trim().is_empty() { "." } else { path }
+        );
+    }
+    out.join("\n")
+}
+
+fn tool_find_files(root: &Path, pattern: &str, path: &str, max_results: i64) -> String {
+    let pat = pattern.trim().replace('\\', "/");
+    if pat.is_empty() {
+        return "LỖI: thiếu pattern (ví dụ *.rs hoặc src/**/*.ts)".into();
+    }
+    let base_rel = if path.trim().is_empty() { "." } else { path.trim() };
+    let target = match resolve_in_root(root, base_rel) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    let mut files: Vec<PathBuf> = Vec::new();
+    if target.is_file() {
+        files.push(target.clone());
+    } else {
+        walk_files(&target, 0, &mut files);
+    }
+    let max = max_results.clamp(1, 300) as usize;
+    let use_path = pat.contains('/');
+    let mut out: Vec<String> = Vec::new();
+    for f in files {
+        let rel = f
+            .strip_prefix(root)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let base = f.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let rel_target = f
+            .strip_prefix(&target)
+            .unwrap_or(&f)
+            .to_string_lossy()
+            .replace('\\', "/");
+        let matched = if use_path {
+            glob_match(&pat, &rel) || glob_match(&pat, &rel_target)
+        } else {
+            glob_match(&pat, &base)
+        };
+        if matched {
+            let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+            out.push(format!("{rel} ({size} bytes)"));
+            if out.len() >= max {
+                break;
+            }
+        }
+    }
+    if out.is_empty() {
+        return format!("Không tìm thấy tệp nào khớp \"{}\".", pat);
+    }
+    out.join("\n")
+}
+
+fn tool_move_path(root: &Path, from: &str, to: &str) -> String {
+    let src = match resolve_in_root(root, from) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    if src == root {
+        return "LỖI: không thể đổi tên thư mục làm việc".into();
+    }
+    if src.is_dir() {
+        return "LỖI: chỉ hỗ trợ đổi tên/di chuyển tệp, không hỗ trợ thư mục. Với thư mục hãy dùng run_command.".into();
+    }
+    let dst = match resolve_for_write(root, to) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    if dst == src {
+        return "LỖI: đường dẫn nguồn và đích giống nhau".into();
+    }
+    if dst.exists() {
+        return format!("LỖI: đích đã tồn tại: {to}");
+    }
+    match fs::rename(&src, &dst) {
+        Ok(()) => format!("Đã chuyển {from} → {to}."),
+        Err(e) => format!("LỖI: {e}"),
+    }
+}
+
+fn tool_delete_path(root: &Path, path: &str) -> String {
+    let target = match resolve_in_root(root, path) {
+        Ok(p) => p,
+        Err(e) => return e,
+    };
+    if target == root {
+        return "LỖI: không thể xoá thư mục làm việc".into();
+    }
+    if target.is_dir() {
+        return "LỖI: chỉ hỗ trợ xoá tệp, không hỗ trợ thư mục. Với thư mục hãy dùng run_command.".into();
+    }
+    match fs::remove_file(&target) {
+        Ok(()) => format!("Đã xoá tệp {path}."),
+        Err(e) => format!("LỖI: {e}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Hoan tac thay doi tep cua mot luot
+// ---------------------------------------------------------------------------
+
+fn fnv64_hex(data: &[u8]) -> String {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in data {
+        h ^= *b as u64;
+        h = h.wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    format!("{h:016x}")
+}
+
+fn undo_dir() -> PathBuf {
+    config_dir().join("backups")
+}
+
+fn save_undo_manifest(run: &RunUndo) {
+    let dir = undo_dir();
+    let _ = fs::create_dir_all(&dir);
+    let data = json!({
+        "id": run.id,
+        "created_at": now_millis(),
+        "root": run.root.to_string_lossy(),
+        "entries": run.entries,
+    });
+    if let Ok(text) = serde_json::to_string(&data) {
+        let _ = fs::write(dir.join(format!("{}.json", run.id)), text);
+    }
+}
+
+fn prune_undo_backups(keep: usize) {
+    let dir = undo_dir();
+    let Ok(rd) = fs::read_dir(&dir) else { return };
+    let mut items: Vec<(u64, PathBuf, Option<PathBuf>)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) == Some("json") {
+            let m = p
+                .metadata()
+                .and_then(|m| m.modified())
+                .ok()
+                .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+                .map(|d| d.as_millis() as u64)
+                .unwrap_or(0);
+            let stem = p.file_stem().and_then(|s| s.to_str()).unwrap_or("").to_string();
+            let sub = dir.join(&stem);
+            items.push((m, p, if sub.is_dir() { Some(sub) } else { None }));
+        }
+    }
+    if items.len() <= keep {
+        return;
+    }
+    items.sort_by_key(|(m, _, _)| *m);
+    let remove_n = items.len() - keep;
+    for (_, p, sub) in items.into_iter().take(remove_n) {
+        let _ = fs::remove_file(&p);
+        if let Some(s) = sub {
+            let _ = fs::remove_dir_all(s);
+        }
+    }
+}
+
+fn capture_file_before(full: &Path) -> (bool, Option<Vec<u8>>) {
+    if full.is_file() {
+        match fs::read(full) {
+            Ok(b) => (true, Some(b)),
+            Err(_) => (true, None),
+        }
+    } else {
+        (false, None)
+    }
+}
+
+fn record_undo_after(state: &AppState, root: &Path, full: &Path, existed: bool, before: Option<Vec<u8>>) {
+    let rel = match full.strip_prefix(root) {
+        Ok(r) => r.to_string_lossy().replace('\\', "/"),
+        Err(_) => return,
+    };
+    let mut guard = state.inner.undo.lock().unwrap();
+    let Some(run) = guard.as_mut() else { return };
+    let after_bytes = fs::read(full).ok();
+    let after_exists = full.is_file() && after_bytes.is_some();
+    let after_hash = after_bytes.as_ref().map(|b| fnv64_hex(b));
+    if let Some(e) = run.entries.iter_mut().find(|e| e.path == rel) {
+        e.after_exists = after_exists;
+        e.after_hash = after_hash;
+        save_undo_manifest(run);
+        return;
+    }
+    let mut backup_name: Option<String> = None;
+    if existed {
+        let Some(bytes) = before else { return };
+        let dir = undo_dir().join(&run.id);
+        if fs::create_dir_all(&dir).is_err() {
+            return;
+        }
+        let fname = format!("{}.bin", run.seq);
+        if fs::write(dir.join(&fname), &bytes).is_err() {
+            return;
+        }
+        run.seq += 1;
+        backup_name = Some(fname);
+    }
+    run.entries.push(UndoEntry {
+        path: rel,
+        existed,
+        backup: backup_name,
+        after_exists,
+        after_hash,
+    });
+    save_undo_manifest(run);
+}
+
+fn safe_join(root: &Path, rel: &str) -> Result<PathBuf, String> {
+    let p = Path::new(rel);
+    if p.is_absolute() {
+        return Err(format!("LỖI: đường dẫn không hợp lệ: {rel}"));
+    }
+    for comp in p.components() {
+        if matches!(
+            comp,
+            std::path::Component::ParentDir | std::path::Component::RootDir | std::path::Component::Prefix(_)
+        ) {
+            return Err(format!("LỖI: đường dẫn không hợp lệ: {rel}"));
+        }
+    }
+    Ok(root.join(p))
+}
+
+#[tauri::command]
+fn undo_changes(state: State<'_, AppState>, id: String) -> Result<Value, String> {
+    let _ = &state;
+    if id.is_empty() || !id.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+        return Err("Mã hoàn tác không hợp lệ.".into());
+    }
+    let dir = undo_dir();
+    let manifest = dir.join(format!("{id}.json"));
+    let raw = fs::read_to_string(&manifest).map_err(|_| "Không tìm thấy bản sao để hoàn tác.".to_string())?;
+    let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Bản sao hoàn tác bị lỗi: {e}"))?;
+    let root = PathBuf::from(v.get("root").and_then(|x| x.as_str()).unwrap_or(""));
+    let root = root
+        .canonicalize()
+        .map_err(|_| "Thư mục dự án không còn tồn tại.".to_string())?;
+    let entries = v.get("entries").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if entries.is_empty() {
+        return Err("Không có tệp nào để hoàn tác.".into());
+    }
+    for e in &entries {
+        let rel = e.get("path").and_then(|x| x.as_str()).unwrap_or("");
+        let full = safe_join(&root, rel)?;
+        let cur = fs::read(&full).ok();
+        let cur_exists = full.is_file() && cur.is_some();
+        let after_exists = e.get("after_exists").and_then(|x| x.as_bool()).unwrap_or(false);
+        let after_hash = e.get("after_hash").and_then(|x| x.as_str()).unwrap_or("");
+        let same = cur_exists == after_exists
+            && (!after_exists || cur.as_ref().map(|b| fnv64_hex(b)).unwrap_or_default() == after_hash);
+        if !same {
+            return Err(format!("Không hoàn tác được vì tệp {} đã thay đổi sau đó.", rel));
+        }
+        if e.get("existed").and_then(|x| x.as_bool()).unwrap_or(false) {
+            let b = e.get("backup").and_then(|x| x.as_str()).unwrap_or("");
+            let bp = dir.join(&id).join(b);
+            if !bp.is_file() {
+                return Err(format!("Thiếu bản sao của tệp {}.", rel));
+            }
+        }
+    }
+    let mut restored: Vec<String> = Vec::new();
+    let mut removed: Vec<String> = Vec::new();
+    for e in &entries {
+        let rel = e.get("path").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let full = safe_join(&root, &rel)?;
+        if e.get("existed").and_then(|x| x.as_bool()).unwrap_or(false) {
+            let b = e.get("backup").and_then(|x| x.as_str()).unwrap_or("");
+            let bytes = fs::read(dir.join(&id).join(b))
+                .map_err(|err| format!("Không đọc được bản sao của {rel}: {err}"))?;
+            if let Some(parent) = full.parent() {
+                let _ = fs::create_dir_all(parent);
+            }
+            fs::write(&full, bytes).map_err(|err| format!("Không ghi lại được {rel}: {err}"))?;
+            restored.push(rel);
+        } else if full.is_file() {
+            fs::remove_file(&full).map_err(|err| format!("Không xoá được {rel}: {err}"))?;
+            removed.push(rel);
+        }
+    }
+    let _ = fs::remove_dir_all(dir.join(&id));
+    let _ = fs::remove_file(&manifest);
+    Ok(json!({"restored": restored, "removed": removed}))
+}
+
 fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
@@ -2688,6 +3418,30 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         ),
         "write_file" => tool_write_file(root, &s("path"), args.get("content").and_then(|v| v.as_str())),
         "replace_in_file" => tool_replace_in_file(root, &s("path"), &s("old_text"), &s("new_text")),
+        "search_code" => tool_search_code(
+            root,
+            &s("query"),
+            &s("path"),
+            &s("glob"),
+            args.get("case_sensitive").and_then(|v| v.as_bool()).unwrap_or(false),
+            args.get("max_results").and_then(|v| v.as_i64()).unwrap_or(80),
+        ),
+        "find_files" => tool_find_files(
+            root,
+            &s("pattern"),
+            &s("path"),
+            args.get("max_results").and_then(|v| v.as_i64()).unwrap_or(100),
+        ),
+        "move_path" => tool_move_path(root, &s("path"), &s("new_path")),
+        "delete_path" => {
+            if !auto_approve
+                && !confirm_command(app, state, &format!("Xoá vĩnh viễn tệp: {}", s("path")))
+            {
+                "Người dùng đã từ chối xoá tệp này.".to_string()
+            } else {
+                tool_delete_path(root, &s("path"))
+            }
+        }
         "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" => tool_create_artifact(app, root, name, args),
         "run_checks" => tool_run_checks(app, state, root, auto_approve),
         "list_chats" => tool_list_chats(state),
@@ -2713,14 +3467,14 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         ),
         "browser_open" => net::browser_open(&s("url")),
         "use_skill" => tool_use_skill(root, &s("name")),
-        "spawn_subagent" => run_subagent(state, &load_config(), root, &s("task"), auto_approve),
+        "spawn_subagent" => run_subagent(app, state, &load_config(), root, &s("task"), auto_approve),
         _ if mcp::is_mcp_tool(name) => mcp::call_tool(name, args),
         _ => format!("LỖI: không có công cụ tên {name}"),
     }
 }
 
 // Agent con: chay mot vong lap rieng, tra ve bao cao ngan cho agent chinh.
-fn run_subagent(state: &AppState, cfg: &Config, root: &Path, task: &str, auto_approve: bool) -> String {
+fn run_subagent(app: Option<&AppHandle>, state: &AppState, cfg: &Config, root: &Path, task: &str, auto_approve: bool) -> String {
     let task = task.trim();
     if task.is_empty() {
         return "LỖI: thiếu task".into();
@@ -2776,7 +3530,8 @@ fn run_subagent(state: &AppState, cfg: &Config, root: &Path, task: &str, auto_ap
             let result = if (name == "run_command" || name == "start_background_command" || name == "run_checks") && !auto_approve {
                 "LỖI: agent con không được chạy lệnh shell khi chưa bật Tự chạy lệnh.".to_string()
             } else {
-                exec_tool_effect(None, state, root, &name, &targs, auto_approve).0
+                let allow = if name == "delete_path" { false } else { auto_approve };
+                exec_tool_effect(app, state, root, &name, &targs, allow).0
             };
             messages.push(json!({"role": "tool", "tool_call_id": tc_id, "content": result}));
         }
@@ -2872,6 +3627,52 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
         }
     }
 
+    // Chup lai tep goc truoc khi sua de co the hoan tac ca luot.
+    let mut undo_targets: Vec<(PathBuf, bool, Option<Vec<u8>>)> = Vec::new();
+    match name {
+        "write_file" => {
+            let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if let Ok(full) = resolve_for_write(root, p) {
+                let (existed, before) = capture_file_before(&full);
+                if !existed || before.is_some() {
+                    undo_targets.push((full, existed, before));
+                }
+            }
+        }
+        "replace_in_file" | "delete_path" => {
+            let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            if let Ok(full) = resolve_in_root(root, p) {
+                let (existed, before) = capture_file_before(&full);
+                if !existed || before.is_some() {
+                    undo_targets.push((full, existed, before));
+                }
+            }
+        }
+        "move_path" => {
+            let from = targs.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let to = targs.get("new_path").and_then(|v| v.as_str()).unwrap_or("");
+            if let Ok(src) = resolve_in_root(root, from) {
+                if src.is_file() {
+                    let (existed, before) = capture_file_before(&src);
+                    if before.is_some() {
+                        undo_targets.push((src, existed, before));
+                    }
+                }
+            }
+            if let Ok(dst) = resolve_for_write(root, to) {
+                undo_targets.push((dst, false, None));
+            }
+        }
+        "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" => {
+            if let Ok(full) = artifact_full_path(root, name, targs) {
+                let (existed, before) = capture_file_before(&full);
+                if !existed || before.is_some() {
+                    undo_targets.push((full, existed, before));
+                }
+            }
+        }
+        _ => {}
+    }
     let path_before = if name == "write_file" || name == "replace_in_file" {
         let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("");
         resolve_in_root(root, p)
@@ -2909,6 +3710,14 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
                 app,
                 json!({"type": "file_changed", "path": path, "action": name, "added": added, "removed": removed}),
             );
+        }
+    }
+    if ok {
+        for (full, existed, before) in undo_targets {
+            record_undo_after(state, root, &full, existed, before);
+        }
+        if name == "move_path" || name == "delete_path" {
+            emit(app, json!({"type": "tree_changed"}));
         }
     }
     // Sau thao tac: run (noi output vao ket qua) / note.
@@ -2949,11 +3758,25 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
     state.inner.running.store(true, Ordering::SeqCst);
 
     state.inner.changes.lock().unwrap().clear();
+    prune_undo_backups(80);
+    let undo_id = format!("{}-{}", now_millis(), UNDO_SEQ.fetch_add(1, Ordering::SeqCst));
+    *state.inner.undo.lock().unwrap() = Some(RunUndo {
+        id: undo_id,
+        root: root.clone(),
+        entries: Vec::new(),
+        seq: 0,
+    });
+    let hist: Vec<Value> = history
+        .into_iter()
+        .filter(|m| m.get("role").and_then(|v| v.as_str()).map(|r| r != "system").unwrap_or(false))
+        .collect();
+    let (hist, compacted) = compact_history(&cfg, hist, &text);
+    if compacted {
+        emit(app.as_ref(), json!({"type": "history_compacted"}));
+    }
     let mut messages: Vec<Value> = vec![json!({"role": "system", "content": system_prompt(&root)})];
-    for m in history {
-        if m.get("role").and_then(|v| v.as_str()).map(|r| r != "system").unwrap_or(false) {
-            messages.push(m);
-        }
+    for m in hist {
+        messages.push(m);
     }
     let (att_text, att_images) = attachment_blocks(&attachments);
     let user_text = if att_text.trim().is_empty() {
@@ -3133,21 +3956,36 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             emit(app.as_ref(), json!({"type": "tool_start", "id": tc_id, "name": name, "args": targs}));
             prepared.push(PreparedCall { tc_id, name, targs, parse_err, pre_ok: false });
         }
-        // Hoi nguoi dung truoc cho tung lenh shell can duyet (theo thu tu).
-        if !auto_approve {
-            for p in prepared.iter_mut() {
-                if p.parse_err.is_some() || (p.name != "run_command" && p.name != "start_background_command") {
-                    continue;
-                }
-                if state.inner.stop.load(Ordering::SeqCst) {
-                    break;
-                }
-                let cmd = p.targs.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string();
-                if confirm_command(app.as_ref(), &state, &cmd) {
-                    p.pre_ok = true;
-                } else {
-                    p.parse_err = Some("Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".to_string());
-                }
+        // Hoi nguoi dung truoc cho lenh shell (khi chua bat Tu chay lenh) va luon hoi truoc khi xoa tep.
+        for p in prepared.iter_mut() {
+            if p.parse_err.is_some() {
+                continue;
+            }
+            let is_delete = p.name == "delete_path";
+            let is_shell = p.name == "run_command" || p.name == "start_background_command";
+            if !is_delete && !(is_shell && !auto_approve) {
+                continue;
+            }
+            if state.inner.stop.load(Ordering::SeqCst) {
+                break;
+            }
+            let prompt = if is_delete {
+                format!(
+                    "Xoá vĩnh viễn tệp: {}",
+                    p.targs.get("path").and_then(|v| v.as_str()).unwrap_or("")
+                )
+            } else {
+                p.targs.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string()
+            };
+            if confirm_command(app.as_ref(), &state, &prompt) {
+                p.pre_ok = true;
+            } else if is_delete {
+                p.parse_err = Some(
+                    "Người dùng đã từ chối xoá tệp này. Không được xoá bằng cách khác; hãy hỏi người dùng."
+                        .to_string(),
+                );
+            } else {
+                p.parse_err = Some("Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".to_string());
             }
         }
         if state.inner.stop.load(Ordering::SeqCst) {
@@ -3286,6 +4124,22 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
         if !items.is_empty() {
             emit(app.as_ref(), json!({"type": "suggestions", "items": items}));
         }
+    }
+    let undo_ready = {
+        let guard = state.inner.undo.lock().unwrap();
+        match guard.as_ref() {
+            Some(run) if !run.entries.is_empty() => {
+                save_undo_manifest(run);
+                Some((
+                    run.id.clone(),
+                    run.entries.iter().map(|e| e.path.clone()).collect::<Vec<_>>(),
+                ))
+            }
+            _ => None,
+        }
+    };
+    if let Some((id, files)) = undo_ready {
+        emit(app.as_ref(), json!({"type": "undo_ready", "id": id, "files": files}));
     }
     send_history(app.as_ref(), &messages);
     state.inner.running.store(false, Ordering::SeqCst);
@@ -3840,6 +4694,7 @@ pub fn run() {
             child_pid: Mutex::new(None),
             chats: Mutex::new(load_chats_disk()),
             changes: Mutex::new(Vec::new()),
+            undo: Mutex::new(None),
         }),
     };
     let setup_state = state.clone();
@@ -3933,6 +4788,7 @@ pub fn run() {
             preview_document,
             send_message,
             stop_agent,
+            undo_changes,
             answer_confirm,
             load_chats,
             store_chats,

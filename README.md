@@ -16,6 +16,25 @@ Dyllo Agent có thể:
 - Đọc luồng chat khác: `list_chats` để xem danh sách, `read_chat` để đọc nội dung một cuộc trò chuyện đã lưu
 - Tạo tài liệu: Word `.docx` (`create_document`), Excel `.xlsx` (`create_spreadsheet`), PDF (`create_pdf`) và slide PowerPoint `.pptx` (`create_slides`), có khung xem trước ngay trong app
 - Gợi ý bước tiếp theo: sau mỗi câu trả lời có 3–4 nút gợi ý bấm nhanh, kèm nút đánh giá tốt/chưa tốt, trả lời lại và sao chép câu trả lời
+- Tìm chữ trong mã (`search_code`) và tìm tệp theo mẫu (`find_files`)
+- Đổi tên/di chuyển tệp (`move_path`), xoá tệp (`delete_path`, luôn hỏi xác nhận trước khi xoá)
+- Hoàn tác thay đổi tệp của một lượt: nút **Hoàn tác thay đổi tệp** dưới câu trả lời; bản sao tệp gốc lưu trong `%APPDATA%\Dyllo Agent\backups`
+- Tự nén lịch sử trò chuyện khi quá dài để tiết kiệm token
+- Tự đọc hướng dẫn dự án trong `.dyllo/AGENTS.md` (hoặc `AGENTS.md`) và đưa vào lời nhắc
+- Đọc nội dung tệp PDF, Word `.docx`, Excel `.xlsx`, PowerPoint `.pptx` gửi kèm tin nhắn
+
+## Hướng dẫn dự án (`AGENTS.md`)
+
+Mỗi lần chạy, Dyllo Agent đọc tệp hướng dẫn của dự án và đưa vào lời nhắc hệ thống:
+
+- `<thư mục dự án>\.dyllo\AGENTS.md` (ưu tiên)
+- `<thư mục dự án>\AGENTS.md` (nếu không có tệp trên)
+
+Tệp là văn bản thuần (tối đa 12.000 ký tự). Ghi các quy ước của dự án vào đây, ví dụ cách đặt tên, lệnh kiểm tra, thư mục cần tránh. Sửa tệp là có hiệu lực ngay ở lượt sau.
+
+## Hoàn tác thay đổi tệp
+
+Trước khi ghi, sửa, tạo tài liệu, đổi tên hay xoá tệp, Dyllo Agent lưu bản sao tệp gốc vào `%APPDATA%\Dyllo Agent\backups`. Sau khi xong lượt, dưới câu trả lời có nút **Hoàn tác thay đổi tệp** để đưa các tệp về trạng thái trước lượt đó (tệp mới tạo sẽ bị xoá, tệp bị xoá được khôi phục). Nếu tệp đã bị sửa tiếp sau đó, app sẽ không hoàn tác để tránh ghi đè và báo rõ tệp nào. App giữ tối đa 80 bản hoàn tác gần nhất.
 
 ## Luật tự động (`rules.json`)
 
@@ -83,7 +102,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.14.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.15.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -180,7 +199,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.14.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.15.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 
@@ -195,6 +214,8 @@ Dyllo-Agent/
 │  │  └─ markdown.js         hiển thị markdown và tô màu mã
 │  └─ src-tauri/             lõi app (Rust)
 │     ├─ src/lib.rs          agent, công cụ, gọi API, bộ định tuyến
+│     ├─ src/artifacts.rs    tạo Word/Excel/PDF/slide và bản xem trước
+│     ├─ src/docread.rs      đọc chữ trong PDF/Word/Excel/PowerPoint đính kèm
 │     ├─ src/net.rs          tìm web, đọc trang, chụp ảnh trang web
 │     ├─ src/mcp.rs          MCP client (stdio)
 │     ├─ src/server.rs       máy chủ web nội bộ và truy cập từ xa (SSH)

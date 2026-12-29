@@ -36,7 +36,9 @@ const SVG = {
   warn: '<svg viewBox="0 0 16 16"><path d="M8 2.2l6 10.8H2z"/><path d="M8 6.5v3M8 11.4v.2"/></svg>',
   thumbUp: '<svg viewBox="0 0 16 16"><path d="M5.5 7.2V13M5.5 7.2l2.1-4.3c.4-.9 1.9-.7 2 .3l-.3 3h2.9c.9 0 1.5.8 1.3 1.6l-1 3.9c-.2.7-.8 1.1-1.5 1.1H5.5M5.5 7.2H3.6c-.6 0-1.1.5-1.1 1.1v3.6c0 .6.5 1.1 1.1 1.1h1.9"/></svg>',
   thumbDown: '<svg viewBox="0 0 16 16"><path d="M10.5 8.8V3M10.5 8.8l-2.1 4.3c-.4.9-1.9.7-2-.3l.3-3H3.8c-.9 0-1.5-.8-1.3-1.6l1-3.9c.2-.7.8-1.1 1.5-1.1h6.5M10.5 8.8h1.9c.6 0 1.1-.5 1.1-1.1V4.1c0-.6-.5-1.1-1.1-1.1h-1.9"/></svg>',
-  retry: '<svg viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 0 1 9-3.6l1.7 1.8M13.5 2.7v3.5H10M13.2 8a5.2 5.2 0 0 1-9 3.6l-1.7-1.8M2.5 13.3v-3.5H6"/></svg>'
+  retry: '<svg viewBox="0 0 16 16"><path d="M2.8 8a5.2 5.2 0 0 1 9-3.6l1.7 1.8M13.5 2.7v3.5H10M13.2 8a5.2 5.2 0 0 1-9 3.6l-1.7-1.8M2.5 13.3v-3.5H6"/></svg>',
+  search: '<svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>',
+  undo: '<svg viewBox="0 0 16 16"><path d="M3 5.5h6.2a3.8 3.8 0 0 1 0 7.6H6.5"/><path d="M5.6 2.8L3 5.5l2.6 2.7"/></svg>'
 };
 
 const TOOL_META = {
@@ -44,6 +46,10 @@ const TOOL_META = {
   read_file: { label: 'Đọc tệp', cls: 'i-purple', icon: SVG.fileText },
   write_file: { label: 'Ghi tệp', cls: 'i-green', icon: SVG.edit },
   replace_in_file: { label: 'Sửa tệp', cls: 'i-amber', icon: SVG.replace },
+  search_code: { label: 'Tìm trong mã', cls: 'i-cyan', icon: SVG.search },
+  find_files: { label: 'Tìm tệp', cls: 'i-blue', icon: SVG.search },
+  move_path: { label: 'Đổi tên/Chuyển', cls: 'i-amber', icon: SVG.replace },
+  delete_path: { label: 'Xoá tệp', cls: 'i-pink', icon: SVG.x },
   create_document: { label: 'Tạo Word', cls: 'i-blue', icon: SVG.fileText },
   create_spreadsheet: { label: 'Tạo Excel', cls: 'i-green', icon: SVG.data },
   create_pdf: { label: 'Tạo PDF', cls: 'i-pink', icon: SVG.fileText },
@@ -383,6 +389,10 @@ function argSummary(name, args) {
   args = args || {};
   if (name === 'run_command' || name === 'start_background_command') return String(args.command || '');
   if (name === 'create_document' || name === 'create_spreadsheet' || name === 'create_pdf' || name === 'create_slides') return String(args.path || '');
+  if (name === 'search_code') return String(args.query || '') + (args.glob ? ' · ' + args.glob : '') + (args.path ? ' · ' + args.path : '');
+  if (name === 'find_files') return String(args.pattern || '') + (args.path ? ' · ' + args.path : '');
+  if (name === 'move_path') return String(args.path || '') + ' → ' + String(args.new_path || '');
+  if (name === 'delete_path') return String(args.path || '');
   if (name === 'read_chat') return String(args.id || '');
   if (name === 'read_background_output') return String(args.id || '') + (args.wait_seconds ? ' · chờ ' + args.wait_seconds + 's' : '');
   if (name === 'stop_background_command') return String(args.id || '');
@@ -515,6 +525,8 @@ function renderExchange(ex, ei) {
     html += '<div class="msg-footer">' + (acts ? '<div class="ans-actions">' + acts + '</div>' : '') +
       '<span>' + (dur >= 0.1 ? dur.toFixed(1) + ' giây' : 'xong') + '</span>' +
       (hasChanges ? '<button class="link-btn" data-act="view-changes" type="button">Xem thay đổi →</button>' : '') +
+      (ex.undoId && !ex.undone ? '<button class="link-btn undo-link" data-act="undo" type="button" title="Khôi phục các tệp về trước lượt này">' + SVG.undo + ' Hoàn tác thay đổi tệp</button>' : '') +
+      (ex.undone ? '<span class="undone-tag">Đã hoàn tác tệp</span>' : '') +
       '</div>';
   }
   html += '</div>';
@@ -1112,7 +1124,7 @@ async function beginExchange(chat, rawText, atts, history) {
     user: rawText,
     attachments: atts.map((a) => ({ name: a.name, kind: a.kind, thumb: a.thumb || '' })),
     steps: [], done: false, error: null, stopped: false, startedAt: Date.now(), durationMs: 0,
-    suggestions: [], feedback: null
+    suggestions: [], feedback: null, undoId: '', undone: false
   };
   chat.exchanges.push(ex);
   chat.updatedAt = Date.now();
@@ -1238,6 +1250,15 @@ function handleEvent(ev) {
       openPreview(ev.path);
       break;
     }
+    case 'tree_changed':
+      refreshPanelSoon();
+      break;
+    case 'undo_ready':
+      ex.undoId = ev.id || '';
+      break;
+    case 'history_compacted':
+      toast('Đã nén lịch sử trò chuyện để tiết kiệm token.', 4000);
+      break;
     case 'route':
       if (!ev.failed) ex.model = ev.model || '';
       break;
@@ -1584,6 +1605,28 @@ function bindUi() {
         const ex = (currentChat() || { exchanges: [] }).exchanges[+exEl.dataset.ex];
         const st = ex && ex.steps && ex.steps[+card.dataset.si];
         if (st) st.open = card.classList.contains('open');
+      }
+      return;
+    }
+    const undoBtn = e.target.closest('[data-act="undo"]');
+    if (undoBtn) {
+      const exEl = undoBtn.closest('.exchange');
+      const ch = currentChat();
+      const ex = ch && ch.exchanges[+exEl.dataset.ex];
+      if (!ex || !ex.undoId || ex.undone) return;
+      try {
+        const res = await invoke('undo_changes', { id: ex.undoId });
+        ex.undone = true;
+        const done = new Set([].concat(res && res.restored ? res.restored : [], res && res.removed ? res.removed : []));
+        ch.changes = (ch.changes || []).filter((c) => !done.has(c.path));
+        previewPath = null;
+        treeCache.clear();
+        saveChats();
+        renderMessages();
+        renderPanel();
+        toast('Đã hoàn tác thay đổi tệp của lượt này.');
+      } catch (err) {
+        toast(String(err && err.message ? err.message : err), 4500);
       }
       return;
     }
