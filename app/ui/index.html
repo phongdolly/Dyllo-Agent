@@ -300,6 +300,18 @@
       </div>
       <small>Đóng cửa sổ app sẽ thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Kỹ năng: tệp <b>.dyllo/skills/*.md</b> trong dự án. MCP: tệp <b>mcp.json</b> trong thư mục cấu hình.</small>
     </div>
+    <div class="web-box">
+      <div class="web-title">TỰ CHẠY &amp; CẬP NHẬT</div>
+      <label class="upd-check">
+        <input type="checkbox" id="set-autostart">
+        <span>Tự chạy cùng Windows (ẩn ở khay hệ thống)</span>
+      </label>
+      <div id="upd-status" class="web-row web-dim">Chưa kiểm tra bản mới.</div>
+      <div class="web-actions">
+        <button class="btn ghost sm" id="upd-check" type="button">Kiểm tra bản mới</button>
+        <button class="btn ghost sm hidden" id="upd-install" type="button">Tải và cài bản mới</button>
+      </div>
+    </div>
     <div class="modal-actions">
       <button class="btn ghost" id="settings-cancel">Huỷ</button>
       <button class="btn primary" id="settings-save">Lưu</button>

@@ -16,7 +16,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.9.6";
+const VERSION: &str = "1.9.7";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -48,6 +48,8 @@ struct Config {
     web_token: String,
     #[serde(default)]
     tunnel_on: bool,
+    #[serde(default)]
+    autostart: bool,
 }
 
 fn default_true() -> bool {
@@ -100,6 +102,7 @@ impl Default for Config {
             web_port: 4870,
             web_token: String::new(),
             tunnel_on: false,
+            autostart: false,
         }
     }
 }
@@ -160,6 +163,9 @@ fn load_config() -> Config {
             if let Some(v) = data.get("tunnel_on").and_then(|v| v.as_bool()) {
                 cfg.tunnel_on = v;
             }
+            if let Some(v) = data.get("autostart").and_then(|v| v.as_bool()) {
+                cfg.autostart = v;
+            }
         }
     }
     if cfg.web_token.is_empty() {
@@ -197,6 +203,7 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         "web_port": cfg.web_port,
         "web_token": cfg.web_token.trim(),
         "tunnel_on": cfg.tunnel_on,
+        "autostart": cfg.autostart,
     });
     let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     fs::write(config_path(), text + "\n").map_err(|e| format!("Không ghi được config.json: {e}"))
@@ -1785,6 +1792,7 @@ fn get_settings(state: State<'_, AppState>) -> Value {
         "version": VERSION,
         "web_enabled": cfg.web_enabled,
         "web_port": cfg.web_port,
+        "autostart": autostart_enabled(),
     })
 }
 
@@ -1996,6 +2004,200 @@ fn open_config_dir() -> Result<(), String> {
     Ok(())
 }
 
+// ---------------------------------------------------------------------------
+// Tu chay cung Windows
+// ---------------------------------------------------------------------------
+
+const RUN_KEY: &str = r"HKCU\Software\Microsoft\Windows\CurrentVersion\Run";
+const RUN_NAME: &str = "Dyllo Agent";
+
+fn autostart_enabled() -> bool {
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("reg");
+        cmd.args(["query", RUN_KEY, "/v", RUN_NAME]);
+        no_window(&mut cmd);
+        return cmd.output().map(|o| o.status.success()).unwrap_or(false);
+    }
+    #[cfg(not(windows))]
+    {
+        false
+    }
+}
+
+fn apply_autostart(enabled: bool) -> Result<(), String> {
+    #[cfg(windows)]
+    {
+        let exe = std::env::current_exe().map_err(|e| format!("Không tìm thấy tệp app: {e}"))?;
+        let val = format!("\"{}\" --tray", exe.to_string_lossy());
+        let mut cmd = Command::new("reg");
+        if enabled {
+            cmd.args(["add", RUN_KEY, "/v", RUN_NAME, "/t", "REG_SZ", "/d", &val, "/f"]);
+        } else {
+            cmd.args(["delete", RUN_KEY, "/v", RUN_NAME, "/f"]);
+        }
+        no_window(&mut cmd);
+        let out = cmd.output().map_err(|e| format!("Không chạy được reg.exe: {e}"))?;
+        if enabled && !out.status.success() {
+            return Err(format!("Không ghi được khóa tự chạy: {}", String::from_utf8_lossy(&out.stderr).trim()));
+        }
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = enabled;
+    }
+    Ok(())
+}
+
+#[tauri::command]
+fn set_autostart(enabled: bool) -> Result<bool, String> {
+    apply_autostart(enabled)?;
+    let mut cfg = load_config();
+    cfg.autostart = enabled;
+    let _ = save_config(&cfg);
+    Ok(autostart_enabled())
+}
+
+// ---------------------------------------------------------------------------
+// Tu cap nhat qua GitHub Releases
+// ---------------------------------------------------------------------------
+
+const UPDATE_REPO: &str = "phongdolly/Dyllo-Agent";
+const UPDATE_PREFIX: &str = "https://github.com/phongdolly/Dyllo-Agent/releases/download/";
+
+fn parse_ver(v: &str) -> Vec<u64> {
+    v.trim()
+        .trim_start_matches(['v', 'V'])
+        .split(|c: char| !c.is_ascii_digit())
+        .filter(|s| !s.is_empty())
+        .take(4)
+        .filter_map(|s| s.parse::<u64>().ok())
+        .collect()
+}
+
+fn version_newer(latest: &str, current: &str) -> bool {
+    let a = parse_ver(latest);
+    let b = parse_ver(current);
+    if a.is_empty() {
+        return false;
+    }
+    for i in 0..a.len().max(b.len()) {
+        let x = *a.get(i).unwrap_or(&0);
+        let y = *b.get(i).unwrap_or(&0);
+        if x != y {
+            return x > y;
+        }
+    }
+    false
+}
+
+fn check_update_impl() -> Result<Value, String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout(Duration::from_secs(25))
+        .build();
+    let url = format!("https://api.github.com/repos/{UPDATE_REPO}/releases/latest");
+    let resp = agent
+        .get(&url)
+        .set("User-Agent", &format!("Dyllo-Agent/{VERSION}"))
+        .set("Accept", "application/vnd.github+json")
+        .call()
+        .map_err(|e| match e {
+            ureq::Error::Status(c, _) => format!("GitHub trả lỗi HTTP {c}"),
+            other => format!("Không kết nối được GitHub: {other}"),
+        })?;
+    let data: Value = resp.into_json().map_err(|e| format!("Dữ liệu GitHub không hợp lệ: {e}"))?;
+    let tag = data.get("tag_name").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let latest = tag.trim_start_matches(['v', 'V']).to_string();
+    let notes = data.get("body").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let mut dl = String::new();
+    let mut size = 0u64;
+    if let Some(arr) = data.get("assets").and_then(|v| v.as_array()) {
+        for a in arr {
+            let name = a.get("name").and_then(|v| v.as_str()).unwrap_or("");
+            if name.ends_with("_x64-setup.exe") {
+                dl = a.get("browser_download_url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                size = a.get("size").and_then(|v| v.as_u64()).unwrap_or(0);
+                break;
+            }
+        }
+    }
+    let has = !latest.is_empty() && version_newer(&latest, VERSION);
+    if has && (!dl.starts_with(UPDATE_PREFIX) || !dl.ends_with(".exe")) {
+        return Err("Bản mới chưa có tệp cài đặt hợp lệ.".to_string());
+    }
+    Ok(json!({
+        "current": VERSION,
+        "latest": latest,
+        "has_update": has,
+        "url": dl,
+        "size": size,
+        "notes": notes
+    }))
+}
+
+#[tauri::command]
+async fn check_update() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(check_update_impl)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+async fn install_update(app: AppHandle, url: String) -> Result<(), String> {
+    if !url.starts_with(UPDATE_PREFIX) || !url.ends_with(".exe") {
+        return Err("Liên kết cập nhật không hợp lệ.".to_string());
+    }
+    let setup = std::env::temp_dir().join("DylloAgent-update-setup.exe");
+    let p2 = setup.clone();
+    tauri::async_runtime::spawn_blocking(move || -> Result<(), String> {
+        let agent = ureq::AgentBuilder::new()
+            .timeout_connect(Duration::from_secs(20))
+            .timeout(Duration::from_secs(300))
+            .build();
+        let resp = agent
+            .get(&url)
+            .set("User-Agent", &format!("Dyllo-Agent/{VERSION}"))
+            .call()
+            .map_err(|e| match e {
+                ureq::Error::Status(c, _) => format!("Tải bản mới lỗi HTTP {c}"),
+                other => format!("Không tải được bản mới: {other}"),
+            })?;
+        let mut reader = resp.into_reader();
+        let mut f = fs::File::create(&p2).map_err(|e| format!("Không tạo được tệp tạm: {e}"))?;
+        let n = std::io::copy(&mut reader, &mut f).map_err(|e| format!("Tải bản mới bị lỗi: {e}"))?;
+        if n < 500_000 {
+            return Err("Tệp cài đặt tải về không đủ lớn.".to_string());
+        }
+        Ok(())
+    })
+    .await
+    .map_err(|e| e.to_string())??;
+    let exe = std::env::current_exe().map_err(|e| e.to_string())?;
+    let setup_s = setup.to_string_lossy().to_string();
+    let app_s = exe.to_string_lossy().to_string();
+    // Cho app tat han, chay setup im lang, roi mo lai app.
+    let script = format!(
+        "ping -n 3 127.0.0.1 >nul & \"{}\" /S & ping -n 3 127.0.0.1 >nul & start \"\" \"{}\" & del /q \"{}\"",
+        setup_s, app_s, setup_s
+    );
+    #[cfg(windows)]
+    {
+        let mut cmd = Command::new("cmd");
+        cmd.args(["/C", &script])
+            .stdin(Stdio::null())
+            .stdout(Stdio::null())
+            .stderr(Stdio::null());
+        no_window(&mut cmd)
+            .spawn()
+            .map_err(|e| format!("Không chạy được trình cài đặt: {e}"))?;
+    }
+    server::shutdown();
+    std::thread::sleep(Duration::from_millis(600));
+    app.exit(0);
+    Ok(())
+}
+
 #[tauri::command]
 fn describe_attachment(path: String) -> Result<Value, String> {
     let p = PathBuf::from(path.trim())
@@ -2107,6 +2309,7 @@ pub fn run() {
         }),
     };
     let setup_state = state.clone();
+    let start_in_tray = std::env::args().any(|a| a == "--tray");
 
     tauri::Builder::default()
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
@@ -2126,11 +2329,44 @@ pub fn run() {
                 eprintln!("Không tạo được biểu tượng khay: {e}");
             }
             server::start(handle.clone(), setup_state.clone());
+            // Chay cung Windows: an cua so, chi de bieu tuong o khay.
+            if start_in_tray {
+                if let Some(w) = app.get_webview_window("main") {
+                    let _ = w.hide();
+                }
+            }
             // Lan truoc dang bat truy cap tu xa: tu bat lai de lien ket co dinh khong chet.
             if cfg.tunnel_on && cfg.web_enabled {
                 let h = handle.clone();
                 std::thread::spawn(move || {
                     let _ = server::tunnel_start(&h);
+                });
+            }
+            // Kiem tra ban moi tren GitHub sau khi app mo on dinh.
+            {
+                use tauri_plugin_notification::NotificationExt;
+                let h = handle.clone();
+                std::thread::spawn(move || {
+                    std::thread::sleep(Duration::from_secs(8));
+                    if let Ok(info) = check_update_impl() {
+                        if info.get("has_update").and_then(|v| v.as_bool()).unwrap_or(false) {
+                            let latest = info.get("latest").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                            let payload = json!({
+                                "type": "update",
+                                "latest": latest,
+                                "url": info.get("url").cloned().unwrap_or(json!("")),
+                                "notes": info.get("notes").cloned().unwrap_or(json!(""))
+                            });
+                            let _ = h.emit(EV, payload.clone());
+                            bus_broadcast(&payload);
+                            let _ = h
+                                .notification()
+                                .builder()
+                                .title("Dyllo Agent có bản mới")
+                                .body(format!("Bản {latest} đã sẵn sàng. Mở Cài đặt để tải và cài."))
+                                .show();
+                        }
+                    }
                 });
             }
             Ok(())
@@ -2159,6 +2395,9 @@ pub fn run() {
             tunnel_stop,
             serveo_register,
             open_config_dir,
+            set_autostart,
+            check_update,
+            install_update,
             pick_directory,
             pick_files,
             pick_attach_folder,

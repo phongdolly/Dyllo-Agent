@@ -661,6 +661,10 @@ svg.gear { stroke-width: 1.8; }
 .web-row.web-err { color: #fca5a5; }
 .web-actions { display: flex; flex-wrap: wrap; gap: 6px; }
 .web-box small { font-size: 10.5px; color: var(--text-3); line-height: 1.5; }
+.upd-check { display: flex; align-items: center; gap: 8px; font-size: 12px; color: var(--text-2); cursor: pointer; }
+.upd-check input { width: 15px; height: 15px; accent-color: #3e8bff; cursor: pointer; }
+.web-row.web-ok { color: #86efac; }
+.web-row.web-bad { color: #fca5a5; }
 
 .ctx-menu { position: fixed; z-index: 90; min-width: 168px; padding: 5px; border-radius: 11px; border: 1px solid var(--line-2); background: #101a2e; box-shadow: 0 18px 44px rgba(0,0,0,.6); display: flex; flex-direction: column; gap: 1px; animation: popIn .12s ease both; }
 .ctx-menu button { display: flex; align-items: center; gap: 9px; padding: 8px 10px; border-radius: 7px; font-size: 12.5px; color: var(--text-2); text-align: left; }

@@ -796,11 +796,42 @@ function fillModelSelect(selected) {
     (m === 'auto' ? 'Tự động (router) — chọn model theo việc' : esc(m)) + '</option>').join('');
   sel.value = opts.includes(cur) ? cur : 'auto';
 }
+let updateInfo = null;
+function renderUpdateUi(state, msg) {
+  const st = $('#upd-status');
+  const ib = $('#upd-install');
+  if (!st || !ib) return;
+  st.className = 'web-row web-dim';
+  if (msg) {
+    st.textContent = msg;
+    st.className = 'web-row ' + (state || 'web-dim');
+  }
+  const has = !!(updateInfo && updateInfo.has_update);
+  ib.classList.toggle('hidden', !has);
+  if (has) ib.textContent = 'Tải và cài bản ' + (updateInfo.latest || 'mới');
+}
+async function checkUpdateNow(manual) {
+  if (manual) renderUpdateUi('', 'Đang kiểm tra bản mới…');
+  try {
+    const r = await invoke('check_update');
+    updateInfo = r || null;
+    if (updateInfo && updateInfo.has_update) {
+      renderUpdateUi('web-ok', 'Có bản mới v' + updateInfo.latest + ' (bạn đang dùng v' + (updateInfo.current || settings.version || '') + ').');
+    } else {
+      renderUpdateUi('web-dim', 'Bạn đang dùng bản mới nhất (v' + (settings.version || (updateInfo && updateInfo.current) || '') + ').');
+    }
+  } catch (e) {
+    updateInfo = null;
+    renderUpdateUi('web-bad', 'Không kiểm tra được bản mới: ' + String(e && e.message ? e.message : e));
+  }
+}
 function fillSettingsForm() {
   $('#set-base').value = settings.base_url || '';
   $('#set-key').value = settings.api_key || '';
   fillModelSelect(settings.model);
   $('#set-reason').value = settings.reasoning || '';
+  const au = $('#set-autostart');
+  if (au) au.checked = !!settings.autostart;
   const st = $('#set-status');
   st.textContent = 'Chưa kiểm tra kết nối.';
   st.className = '';
@@ -809,6 +840,7 @@ function openSettings() {
   fillSettingsForm();
   $('#settings-overlay').classList.remove('hidden');
   refreshWebInfo();
+  checkUpdateNow(false);
   setTimeout(() => $('#set-base').focus(), 40);
   refreshModels(false, true).then(() => {
     if (!$('#settings-overlay').classList.contains('hidden')) {
@@ -1021,6 +1053,14 @@ function handleEvent(ev) {
   if (ev.type === 'confirm_request') {
     if (ev.chat_id && activeChatId && ev.chat_id !== activeChatId) return;
     showConfirm(ev.command);
+    return;
+  }
+  if (ev.type === 'update') {
+    updateInfo = { has_update: true, latest: ev.latest || '', url: ev.url || '', current: settings.version || '' };
+    if (!$('#settings-overlay').classList.contains('hidden')) {
+      renderUpdateUi('web-ok', 'Có bản mới v' + updateInfo.latest + ' (bạn đang dùng v' + (settings.version || '') + ').');
+    }
+    toast('Có bản mới v' + updateInfo.latest + '. Mở Cài đặt để tải và cài.', 9000);
     return;
   }
   if (ev.type === 'tunnel') {
@@ -1488,6 +1528,35 @@ function bindUi() {
     $('#set-key-toggle').textContent = show ? 'Ẩn' : 'Hiện';
   };
   $('#set-fetch').onclick = fetchModelsInSettings;
+  const au = $('#set-autostart');
+  if (au) au.onchange = async () => {
+    au.disabled = true;
+    try {
+      const on = await invoke('set_autostart', { enabled: au.checked });
+      settings.autostart = !!on;
+      au.checked = !!on;
+      toast(on ? 'Đã bật tự chạy cùng Windows' : 'Đã tắt tự chạy cùng Windows');
+    } catch (e) {
+      au.checked = !!settings.autostart;
+      toast(String(e && e.message ? e.message : e), 4000);
+    }
+    au.disabled = false;
+  };
+  $('#upd-check').onclick = () => checkUpdateNow(true);
+  $('#upd-install').onclick = async () => {
+    if (!updateInfo || !updateInfo.has_update || !updateInfo.url) return;
+    const b = $('#upd-install');
+    b.disabled = true;
+    renderUpdateUi('web-dim', 'Đang tải bản ' + updateInfo.latest + '…');
+    try {
+      await invoke('install_update', { url: updateInfo.url });
+    } catch (e) {
+      b.disabled = false;
+      renderUpdateUi('web-bad', 'Cập nhật lỗi: ' + String(e && e.message ? e.message : e));
+      return;
+    }
+    renderUpdateUi('web-dim', 'Đang cài bản mới. App sẽ tự mở lại…');
+  };
   $('#settings-overlay').onclick = (e) => { if (e.target === $('#settings-overlay')) closeSettings(); };
   $('#web-copy').onclick = async () => {
     const link = webInfo.tunnel ? webInfo.tunnel + '/t/' + webInfo.token : (webInfo.lan || webInfo.local);
