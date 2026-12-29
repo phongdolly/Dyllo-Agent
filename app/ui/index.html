@@ -11,8 +11,8 @@
 <!-- Thanh tieu de tu ve -->
 <header id="titlebar" data-tauri-drag-region>
   <div class="tb-left" data-tauri-drag-region>
-    <div class="brand-mark sm" data-tauri-drag-region>D</div>
-    <span class="tb-title" data-tauri-drag-region>Dyllo Agent</span>
+    <img class="brand-logo sm" src="logo-mark.png" alt="" data-tauri-drag-region>
+    <span class="tb-title" data-tauri-drag-region>Dyllo <span class="wm-a">Agent</span></span>
     <span class="tb-version" id="tb-version" data-tauri-drag-region></span>
   </div>
   <div class="tb-right">
@@ -33,9 +33,9 @@
   <!-- Thanh ben -->
   <aside id="sidebar">
     <div class="sb-brand">
-      <div class="brand-mark">D</div>
+      <img class="brand-logo" src="logo-mark.png" alt="Dyllo Agent">
       <div class="sb-brand-text">
-        <div class="sb-brand-name">Dyllo Agent</div>
+        <div class="sb-brand-name">Dyllo <span class="wm-a">Agent</span></div>
         <div class="sb-brand-sub">AI coding agent</div>
       </div>
       <span class="sb-version" id="sb-version"></span>
@@ -65,7 +65,7 @@
         <div class="usage-value" id="usage-value">0 vào · 0 ra</div>
       </div>
       <button class="sb-settings" id="btn-settings" title="Cài đặt (Ctrl+,)">
-        <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
+        <svg class="gear" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
         <span>Cài đặt</span>
       </button>
     </div>
@@ -94,7 +94,7 @@
           <span>Tệp</span>
         </button>
         <button class="icon-btn" id="btn-settings-2" title="Cài đặt (Ctrl+,)">
-          <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
+          <svg class="gear" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
         </button>
       </div>
     </header>
@@ -103,9 +103,7 @@
       <section id="hero">
         <div class="hero-card">
           <div class="hero-rings"><span></span><span></span><span></span></div>
-          <div class="hero-spark">
-            <svg viewBox="0 0 24 24"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z" fill="currentColor"/></svg>
-          </div>
+          <img class="hero-logo" src="logo-mark.png" alt="Dyllo Agent">
           <h1>Chào bạn, tôi là <span class="grad">Dyllo Agent.</span></h1>
           <p>Tôi làm việc trong thư mục <b id="hero-root">DYLLO</b>. Nhắn việc bạn muốn làm, hoặc chọn một gợi ý ở bên dưới.</p>
         </div>

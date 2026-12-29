@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
-const VERSION: &str = "1.3.1";
+const VERSION: &str = "1.4.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;

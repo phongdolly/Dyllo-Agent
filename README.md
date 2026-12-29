@@ -1,5 +1,7 @@
 # Dyllo Agent
 
+<p align="center"><img src="assets/logo.png" alt="Dyllo Agent" width="420"></p>
+
 Dyllo Agent là một AI agent chạy trên máy tính của bạn. Đây là app desktop riêng (Rust + WebView2), có bộ cài setup và giao diện tối kiểu Freebuff. App dùng API Key từ meoai.top hoặc bất kỳ API nào tương thích chuẩn OpenAI.
 
 Dyllo Agent có thể:
@@ -13,7 +15,7 @@ Dyllo Agent có thể:
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.3.1_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.4.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -93,7 +95,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/dyllo-agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.3.1_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.4.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

@@ -282,7 +282,7 @@ function renderSteps(ex, ei) {
       if (st.result != null) {
         html += '<div class="tool-section-label">KẾT QUẢ</div><pre class="tool-pre' + (st.ok ? '' : ' err') + '">' + esc(String(st.result)) + '</pre>';
       } else if (st.status === 'running') {
-        html += '<div class="tool-run"><span class="spin" style="width:13px;height:13px;border:2px solid rgba(139,124,246,.25);border-top-color:var(--accent-2);border-radius:50%;display:inline-block;animation:spin .7s linear infinite"></span>Đang chạy…</div>';
+        html += '<div class="tool-run"><span class="spin" style="width:13px;height:13px;border:2px solid rgba(62,139,255,.25);border-top-color:var(--accent-2);border-radius:50%;display:inline-block;animation:spin .7s linear infinite"></span>Đang chạy…</div>';
       }
       html += '</div></div>';
       return;
@@ -299,7 +299,7 @@ function renderExchange(ex, ei) {
   const badge = pending ? '<span class="badge">Đang làm việc</span>' : (ex.stopped ? '<span class="badge">Đã dừng</span>' : '');
   let html = '<div class="exchange" data-ex="' + ei + '">';
   html += '<div class="msg-user"><div class="bubble">' + esc(ex.user) + '</div></div>';
-  html += '<div class="msg-assistant"><div class="assistant-avatar">D</div><div class="assistant-body">';
+  html += '<div class="msg-assistant"><div class="assistant-avatar"><img src="logo-mark.png" alt="Dyllo"></div><div class="assistant-body">';
   html += '<div class="assistant-name">Dyllo Agent' + badge + '</div>';
   html += renderSteps(ex, ei);
   if (pending) {
