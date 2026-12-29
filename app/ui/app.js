@@ -142,6 +142,11 @@ function loadUi() {
   } catch (e) {}
   $('#app').classList.toggle('sb-collapsed', !ui.sidebar);
   $('#app').classList.toggle('panel-collapsed', !ui.panel);
+  syncRail();
+}
+function syncRail() {
+  const p = $('#rail-projects');
+  if (p) p.classList.toggle('on', ui.sidebar);
 }
 function saveUi() {
   try { localStorage.setItem(LS_UI, JSON.stringify(ui)); } catch (e) {}
@@ -212,7 +217,6 @@ function renderAll() {
 function renderTopbar() {
   const root = settings.root || '';
   $('#top-root').textContent = folderLabel(root);
-  $('#ws-label').textContent = basename(root) || 'Mở thư mục làm việc…';
   $('#hero-root').textContent = folderLabel(root);
   $('#panel-root-name').textContent = folderLabel(root);
   const chat = currentChat();
@@ -266,21 +270,50 @@ function renderSidebar() {
   const q = ($('#chat-search').value || '').trim().toLowerCase();
   const list = $('#chat-list');
   const rootKey = settings.root || '';
-  // Moi thu muc lam viec co danh sach cuoc tro chuyen rieng.
-  const inRoot = chats.filter((c) => (c.root || '') === rootKey);
-  const filtered = inRoot.filter((c) => !q || (c.title || '').toLowerCase().includes(q));
-  if (!filtered.length) {
+  // Moi thu muc lam viec la mot du an. Hien tat ca du an va cuoc tro chuyen.
+  const groups = new Map();
+  for (const c of chats) {
+    const r = c.root || '';
+    if (!groups.has(r)) groups.set(r, { all: [], items: [] });
+    const g = groups.get(r);
+    g.all.push(c);
+    if (!q || (c.title || '').toLowerCase().includes(q)) g.items.push(c);
+  }
+  if (!groups.has(rootKey)) groups.set(rootKey, { all: [], items: [] });
+  const projects = Array.from(groups.entries()).map(([root, g]) => {
+    const last = g.all.reduce((m, c) => Math.max(m, c.updatedAt || 0), 0);
+    g.items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    return { root, items: g.items, count: g.all.length, last, active: root === rootKey };
+  }).filter((p) => !q || p.items.length || p.active);
+  projects.sort((a, b) => {
+    if (a.active !== b.active) return a.active ? -1 : 1;
+    return b.last - a.last;
+  });
+  if (!projects.length || projects.every((p) => !p.count)) {
     list.innerHTML = '<div class="sb-empty">' + (q
       ? 'Không tìm thấy cuộc trò chuyện nào.'
-      : 'Chưa có cuộc trò chuyện trong thư mục này. Hãy nhắn việc đầu tiên cho Dyllo Agent.') + '</div>';
+      : 'Chưa có cuộc trò chuyện. Hãy nhắn việc đầu tiên cho Dyllo Agent.') + '</div>';
     return;
   }
-  filtered.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
-  let html = '<div class="sb-group-label">THƯ MỤC · ' + esc(folderLabel(rootKey)) + '</div>';
-  for (const c of filtered) {
-    html += '<div class="chat-item' + (c.id === currentChatId ? ' active' : '') + '" data-id="' + esc(c.id) + '">' +
-      '<span class="ci-title">' + esc(c.title || 'Cuộc trò chuyện') + '</span>' +
-      '<span class="ci-time">' + esc(timeAgo(c.updatedAt)) + '</span></div>';
+  let html = '';
+  for (const p of projects) {
+    const name = p.root ? basename(p.root) : 'Chưa chọn thư mục';
+    html += '<div class="proj-group' + (p.active ? ' active' : '') + '">' +
+      '<button class="proj-head" type="button" data-root="' + esc(p.root) + '" title="' +
+      esc(p.active ? 'Cuộc trò chuyện mới trong ' + name : 'Mở dự án ' + p.root) + '">' +
+      '<span class="pd"></span><span class="ellipsis">' + esc(name) + '</span></button>';
+    if (!p.items.length) {
+      html += '<div class="proj-empty">' + (q
+        ? 'Không có cuộc trò chuyện khớp.'
+        : (p.active ? 'Chưa có cuộc trò chuyện trong dự án này.' : '')) + '</div>';
+    } else {
+      for (const c of p.items) {
+        html += '<div class="chat-item' + (c.id === currentChatId ? ' active' : '') + '" data-id="' + esc(c.id) + '">' +
+          '<span class="ci-title">' + esc(c.title || 'Cuộc trò chuyện') + '</span>' +
+          '<span class="ci-time">' + esc(timeAgo(c.updatedAt)) + '</span></div>';
+      }
+    }
+    html += '</div>';
   }
   list.innerHTML = html;
 }
@@ -773,6 +806,29 @@ async function openChat(id) {
   renderAll();
 }
 
+async function openProject(root) {
+  if ((root || '') === (settings.root || '')) {
+    if (root) newChat();
+    return;
+  }
+  try {
+    const r = await invoke('set_root', { path: root });
+    settings.root = r;
+    treeCache.clear();
+    treeExpanded.clear();
+    previewPath = null;
+    attachments = [];
+    renderAttachments();
+    currentChatId = null;
+    toggleModelMenu(false);
+    toggleAttachMenu(false);
+    renderAll();
+    $('#input').focus();
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+  }
+}
+
 async function pickWorkspace() {
   try {
     const picked = await invoke('pick_directory');
@@ -1073,14 +1129,34 @@ function bindUi() {
   $('#titlebar').ondblclick = () => { if (win) win.toggleMaximize(); };
 
   /* Thanh ben */
+  const toggleSidebar = () => {
+    ui.sidebar = !ui.sidebar;
+    $('#app').classList.toggle('sb-collapsed', !ui.sidebar);
+    syncRail();
+    saveUi();
+  };
   $('#btn-new').onclick = newChat;
   $('#btn-workspace').onclick = pickWorkspace;
   $('#btn-folder').onclick = pickWorkspace;
-  $('#btn-settings').onclick = openSettings;
   $('#btn-settings-2').onclick = openSettings;
+  $('#rail-toggle').onclick = toggleSidebar;
+  $('#rail-new').onclick = newChat;
+  $('#rail-projects').onclick = () => {
+    if (!ui.sidebar) {
+      ui.sidebar = true;
+      $('#app').classList.remove('sb-collapsed');
+      saveUi();
+      syncRail();
+    }
+    $('#chat-search').focus();
+    $('#chat-search').select();
+  };
+  $('#rail-settings').onclick = openSettings;
   $('#chat-search').oninput = renderSidebar;
 
   $('#chat-list').onclick = (e) => {
+    const head = e.target.closest('.proj-head');
+    if (head) { openProject(head.dataset.root); return; }
     const item = e.target.closest('.chat-item');
     if (item) openChat(item.dataset.id);
   };
@@ -1127,11 +1203,7 @@ function bindUi() {
   });
 
   /* Thanh tren */
-  $('#btn-toggle-sb').onclick = () => {
-    ui.sidebar = !ui.sidebar;
-    $('#app').classList.toggle('sb-collapsed', !ui.sidebar);
-    saveUi();
-  };
+  $('#btn-toggle-sb').onclick = toggleSidebar;
   $('#btn-toggle-panel').onclick = () => {
     ui.panel = !ui.panel;
     $('#app').classList.toggle('panel-collapsed', !ui.panel);

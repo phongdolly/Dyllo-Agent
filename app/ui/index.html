@@ -30,10 +30,27 @@
 
 <div id="app">
 
+  <!-- Thanh bieu tuong -->
+  <nav id="rail">
+    <img class="rail-logo" src="logo-mark.png" alt="Dyllo Agent" title="Dyllo Agent">
+    <button class="rail-btn" id="rail-toggle" title="Ẩn / hiện thanh bên (Ctrl+B)">
+      <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
+    </button>
+    <button class="rail-btn" id="rail-new" title="Cuộc trò chuyện mới (Ctrl+N)">
+      <svg viewBox="0 0 16 16"><path d="M9.5 2.5l4 4-7 7-4.5.5.5-4.5z"/></svg>
+    </button>
+    <button class="rail-btn" id="rail-projects" title="Tìm dự án và cuộc trò chuyện (Ctrl+F)">
+      <svg viewBox="0 0 16 16"><rect x="2.5" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="9" y="2.5" width="4.5" height="4.5" rx="1"/><rect x="2.5" y="9" width="4.5" height="4.5" rx="1"/><rect x="9" y="9" width="4.5" height="4.5" rx="1"/></svg>
+    </button>
+    <div class="rail-grow"></div>
+    <button class="rail-btn" id="rail-settings" title="Cài đặt (Ctrl+,)">
+      <svg class="gear" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
+    </button>
+  </nav>
+
   <!-- Thanh ben -->
   <aside id="sidebar">
     <div class="sb-brand">
-      <img class="brand-logo" src="logo-mark.png" alt="Dyllo Agent">
       <div class="sb-brand-text">
         <div class="sb-brand-name">Dyllo <span class="wm-a">Agent</span></div>
         <div class="sb-brand-sub">AI coding agent</div>
@@ -46,9 +63,9 @@
       <span>Cuộc trò chuyện mới</span>
     </button>
 
-    <button class="sb-workspace" id="btn-workspace" title="Đổi thư mục làm việc">
+    <button class="sb-workspace" id="btn-workspace" title="Mở thư mục làm việc mới">
       <svg viewBox="0 0 16 16"><path d="M2 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.6h5.2c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"/></svg>
-      <span class="grow ellipsis" id="ws-label">Mở thư mục làm việc…</span>
+      <span class="grow ellipsis">Mở dự án (thư mục)…</span>
       <svg class="chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>
     </button>
 
@@ -64,10 +81,6 @@
         <div class="usage-label">TOKEN ĐÃ DÙNG</div>
         <div class="usage-value" id="usage-value">0 vào · 0 ra</div>
       </div>
-      <button class="sb-settings" id="btn-settings" title="Cài đặt (Ctrl+,)">
-        <svg class="gear" viewBox="0 0 24 24"><path d="M12.22 2h-.44a2 2 0 0 0-2 2v.18a2 2 0 0 1-1 1.73l-.43.25a2 2 0 0 1-2 0l-.15-.08a2 2 0 0 0-2.73.73l-.22.38a2 2 0 0 0 .73 2.73l.15.1a2 2 0 0 1 1 1.72v.51a2 2 0 0 1-1 1.74l-.15.09a2 2 0 0 0-.73 2.73l.22.38a2 2 0 0 0 2.73.73l.15-.08a2 2 0 0 1 2 0l.43.25a2 2 0 0 1 1 1.73V20a2 2 0 0 0 2 2h.44a2 2 0 0 0 2-2v-.18a2 2 0 0 1 1-1.73l.43-.25a2 2 0 0 1 2 0l.15.08a2 2 0 0 0 2.73-.73l.22-.39a2 2 0 0 0-.73-2.73l-.15-.08a2 2 0 0 1-1-1.74v-.5a2 2 0 0 1 1-1.74l.15-.09a2 2 0 0 0 .73-2.73l-.22-.38a2 2 0 0 0-2.73-.73l-.15.08a2 2 0 0 1-2 0l-.43-.25a2 2 0 0 1-1-1.73V4a2 2 0 0 0-2-2z"/><circle cx="12" cy="12" r="3"/></svg>
-        <span>Cài đặt</span>
-      </button>
     </div>
   </aside>
 
