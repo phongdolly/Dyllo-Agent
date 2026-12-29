@@ -11,11 +11,12 @@ Dyllo Agent có thể:
 - Sửa một đoạn nhỏ trong tệp
 - Chạy lệnh shell (mặc định hỏi bạn trước)
 - Hiển thị thay đổi tệp, xem trước nội dung tệp, lưu lịch sử trò chuyện
+- Dán ảnh từ bộ nhớ tạm vào tin nhắn, gửi kèm tệp hoặc thư mục
 
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.4.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.5.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -50,6 +51,8 @@ App cần WebView2. Windows 11 đã có sẵn. Windows 10 thường cũng có; n
 
 - Nhập việc cần làm vào ô dưới cùng rồi nhấn **Enter**. `Shift+Enter` để xuống dòng.
 - Nút chọn **model** trong ô nhập: bấm để đổi model nhanh.
+- Nút **kẹp giấy**: mở menu **Tải tệp lên** hoặc **Tải thư mục lên** để gửi kèm tệp, ảnh hoặc cả thư mục cho Dyllo Agent. Tệp chữ được đọc nội dung và gửi kèm; thư mục được gửi cây thư mục và nội dung các tệp chữ (bỏ qua `node_modules`, `.git`, `target`...).
+- **Dán ảnh**: sao chép ảnh (ví dụ chụp màn hình), bấm vào ô nhập rồi nhấn `Ctrl+V`. Ảnh hiện thành thẻ nhỏ trong ô nhập; bấm **×** để bỏ. Ảnh được lưu ở `%APPDATA%\Dyllo Agent\attachments` và gửi cho model dưới dạng ảnh; nếu model không nhận ảnh, Dyllo Agent tự gửi đường dẫn ảnh dạng chữ.
 - Ô **Tự chạy lệnh**: nếu bật, Dyllo Agent chạy lệnh shell mà không hỏi. Mặc định là hỏi trước: app hiện hộp thoại **Dyllo Agent hỏi** để bạn **Cho phép chạy** hoặc **Từ chối**.
 - Khi Dyllo Agent làm việc, nút gửi thành nút **■** để dừng giữa chừng.
 - Mỗi bước công cụ hiện thành thẻ (Xem thư mục, Đọc tệp, Ghi tệp, Sửa tệp, Chạy lệnh). Bấm để xem tham số và kết quả.
@@ -95,7 +98,7 @@ cargo tauri build
 Kết quả:
 
 - `app/src-tauri/target/release/dyllo-agent.exe`: tệp chạy chính
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.4.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.5.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

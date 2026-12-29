@@ -99,6 +99,7 @@ let previewPath = null;
 let previewContent = '';
 let contextChatId = null;
 let confirmOpen = false;
+let attachments = [];
 const ui = { sidebar: true, panel: true, tab: 'files' };
 
 const LS_CHATS = 'dyllo.chats.v1';
@@ -298,7 +299,21 @@ function renderExchange(ex, ei) {
   const pending = !ex.done && !ex.error;
   const badge = pending ? '<span class="badge">Đang làm việc</span>' : (ex.stopped ? '<span class="badge">Đã dừng</span>' : '');
   let html = '<div class="exchange" data-ex="' + ei + '">';
-  html += '<div class="msg-user"><div class="bubble">' + esc(ex.user) + '</div></div>';
+  let attHtml = '';
+  if (ex.attachments && ex.attachments.length) {
+    attHtml = '<div class="bubble-files">';
+    for (const a of ex.attachments) {
+      if (a.kind === 'image' && a.thumb) {
+        attHtml += '<div class="bubble-file image" title="' + esc(a.name) + '"><img src="' + a.thumb + '" alt="' + esc(a.name) + '"></div>';
+      } else {
+        const ic = a.kind === 'folder' ? SVG.folder : SVG.fileText;
+        attHtml += '<div class="bubble-file" title="' + esc(a.name) + '"><span class="bf-ic">' + ic + '</span><span class="ellipsis">' + esc(a.name) + '</span></div>';
+      }
+    }
+    attHtml += '</div>';
+    if (ex.user) attHtml = '<div>' + esc(ex.user) + '</div>' + attHtml;
+  }
+  html += '<div class="msg-user"><div class="bubble">' + (attHtml || esc(ex.user)) + '</div></div>';
   html += '<div class="msg-assistant"><div class="assistant-avatar"><img src="logo-mark.png" alt="Dyllo"></div><div class="assistant-body">';
   html += '<div class="assistant-name">Dyllo Agent' + badge + '</div>';
   html += renderSteps(ex, ei);
@@ -351,7 +366,7 @@ function updateComposer() {
   const input = $('#input');
   btn.classList.toggle('stop', running);
   btn.title = running ? 'Dừng' : 'Gửi (Enter)';
-  btn.disabled = !running && !input.value.trim();
+  btn.disabled = !running && !input.value.trim() && !attachments.length;
 }
 
 /* ---------------- Bang ben phai ---------------- */
@@ -669,6 +684,8 @@ async function saveSettings() {
 function newChat() {
   currentChatId = null;
   previewPath = null;
+  attachments = [];
+  renderAttachments();
   renderAll();
   $('#input').focus();
 }
@@ -688,7 +705,10 @@ async function openChat(id) {
   }
   currentChatId = id;
   previewPath = null;
+  attachments = [];
+  renderAttachments();
   toggleModelMenu(false);
+  toggleAttachMenu(false);
   renderAll();
 }
 
@@ -701,6 +721,8 @@ async function pickWorkspace() {
     treeCache.clear();
     treeExpanded.clear();
     previewPath = null;
+    attachments = [];
+    renderAttachments();
     // Doi thu muc thi khong giu cuoc tro chuyen cua thu muc cu.
     const cur = currentChat();
     if (cur && (cur.root || '') !== root) currentChatId = null;
@@ -717,8 +739,10 @@ async function onSend() {
     return;
   }
   const input = $('#input');
-  const text = input.value.trim();
-  if (!text) return;
+  const rawText = input.value.trim();
+  if (!rawText && !attachments.length) return;
+  const atts = attachments.slice();
+  const text = rawText || 'Hãy xem các tệp đính kèm.';
   if (!settings.api_key) { toast('Chưa có API Key. Mở Cài đặt để nhập.'); openSettings(); return; }
   if (!settings.model) { toast('Chưa chọn model. Mở Cài đặt để chọn model.'); openSettings(); return; }
 
@@ -727,7 +751,7 @@ async function onSend() {
   if (!chat) {
     chat = {
       id: uid(),
-      title: text.replace(/\s+/g, ' ').slice(0, 60),
+      title: (rawText || (atts[0] && atts[0].name) || text).replace(/\s+/g, ' ').slice(0, 60),
       root: settings.root,
       createdAt: Date.now(),
       updatedAt: Date.now(),
@@ -741,7 +765,13 @@ async function onSend() {
   }
   input.value = '';
   autoGrow();
-  const ex = { user: text, steps: [], done: false, error: null, stopped: false, startedAt: Date.now(), durationMs: 0 };
+  attachments = [];
+  renderAttachments();
+  const ex = {
+    user: rawText,
+    attachments: atts.map((a) => ({ name: a.name, kind: a.kind, thumb: a.thumb || '' })),
+    steps: [], done: false, error: null, stopped: false, startedAt: Date.now(), durationMs: 0
+  };
   chat.exchanges.push(ex);
   chat.updatedAt = Date.now();
   running = true;
@@ -753,7 +783,7 @@ async function onSend() {
   renderMessages(true);
   updateComposer();
   try {
-    await invoke('send_message', { text, history: chat.apiMessages || [], autoApprove: $('#auto-run').checked });
+    await invoke('send_message', { text, history: chat.apiMessages || [], attachments: atts.map((a) => ({ name: a.name, kind: a.kind, path: a.path || '', data_url: a.data_url || '' })), autoApprove: $('#auto-run').checked });
   } catch (e) {
     ex.error = String(e && e.message ? e.message : e);
     ex.done = true;
@@ -845,6 +875,127 @@ function handleEvent(ev) {
 /* ------------------------------------------------------------------ */
 /* Gan su kien                                                         */
 /* ------------------------------------------------------------------ */
+/* ------------------------------------------------------------------ */
+/* Tep dinh kem                                                        */
+/* ------------------------------------------------------------------ */
+function makeThumb(dataUrl) {
+  return new Promise((resolve) => {
+    const img = new Image();
+    img.onload = () => {
+      try {
+        const max = 240;
+        const scale = Math.min(1, max / Math.max(img.width, img.height || 1));
+        const c = document.createElement('canvas');
+        c.width = Math.max(1, Math.round(img.width * scale));
+        c.height = Math.max(1, Math.round(img.height * scale));
+        c.getContext('2d').drawImage(img, 0, 0, c.width, c.height);
+        resolve(c.toDataURL('image/jpeg', 0.72));
+      } catch (e) { resolve(''); }
+    };
+    img.onerror = () => resolve('');
+    img.src = dataUrl;
+  });
+}
+
+async function addAttachmentPath(path) {
+  try {
+    const d = await invoke('describe_attachment', { path });
+    const att = {
+      id: uid(),
+      name: d.name,
+      kind: d.kind,
+      path: d.path || path,
+      size: d.size || 0,
+      file_count: d.file_count || 0,
+      thumb: '',
+      data_url: ''
+    };
+    if (d.kind === 'image' && d.data_url) att.thumb = await makeThumb(d.data_url);
+    attachments.push(att);
+    renderAttachments();
+    updateComposer();
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+  }
+}
+
+async function addPastedImage(file) {
+  if ((file.size || 0) > 8 * 1024 * 1024) { toast('Ảnh quá lớn (tối đa 8 MB).'); return; }
+  let dataUrl = '';
+  try {
+    dataUrl = await new Promise((resolve, reject) => {
+      const r = new FileReader();
+      r.onload = () => resolve(String(r.result || ''));
+      r.onerror = () => reject(new Error('Không đọc được ảnh từ bộ nhớ tạm.'));
+      r.readAsDataURL(file);
+    });
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+    return;
+  }
+  if (!dataUrl) return;
+  const now = new Date();
+  const p2 = (n) => String(n).padStart(2, '0');
+  const ext = ((file.type || 'image/png').split('/')[1] || 'png').replace('jpeg', 'jpg');
+  const name = 'anh-' + now.getFullYear() + p2(now.getMonth() + 1) + p2(now.getDate()) + '-' + p2(now.getHours()) + p2(now.getMinutes()) + p2(now.getSeconds()) + '.' + ext;
+  const att = { id: uid(), name, kind: 'image', path: '', size: file.size || 0, thumb: await makeThumb(dataUrl), data_url: dataUrl };
+  attachments.push(att);
+  renderAttachments();
+  updateComposer();
+  toast('Đã dán ảnh vào tin nhắn');
+}
+
+function renderAttachments() {
+  const strip = $('#attach-strip');
+  if (!attachments.length) {
+    strip.classList.add('hidden');
+    strip.innerHTML = '';
+    return;
+  }
+  strip.classList.remove('hidden');
+  let html = '';
+  for (const a of attachments) {
+    let ic;
+    if (a.kind === 'image' && a.thumb) ic = '<img class="att-thumb" src="' + a.thumb + '" alt="">';
+    else if (a.kind === 'folder') ic = '<span class="att-ic">' + SVG.folder + '</span>';
+    else ic = '<span class="att-ic">' + SVG.fileText + '</span>';
+    const sub = a.kind === 'folder' ? (a.file_count + ' tệp') : (a.kind === 'image' ? 'ảnh' : fmtSize(a.size || 0));
+    html += '<div class="att-chip" data-id="' + esc(a.id) + '" title="' + esc(a.name) + '">' + ic +
+      '<div class="att-meta"><span class="att-name ellipsis">' + esc(a.name) + '</span><span class="att-sub">' + esc(sub) + '</span></div>' +
+      '<button class="att-x" type="button" title="Bỏ đính kèm">' + SVG.x + '</button></div>';
+  }
+  strip.innerHTML = html;
+}
+
+function toggleAttachMenu(force) {
+  const menu = $('#attach-menu');
+  const show = typeof force === 'boolean' ? force : menu.classList.contains('hidden');
+  menu.classList.toggle('hidden', !show);
+  if (show) {
+    const r = $('#btn-attach').getBoundingClientRect();
+    menu.style.left = Math.round(r.left) + 'px';
+    menu.style.top = Math.round(r.top - menu.offsetHeight - 8) + 'px';
+  }
+}
+
+async function pickAttachFiles() {
+  try {
+    const paths = await invoke('pick_files');
+    for (const p of (paths || [])) await addAttachmentPath(p);
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+  }
+}
+
+async function pickAttachFolder() {
+  try {
+    const p = await invoke('pick_attach_folder');
+    if (p) await addAttachmentPath(p);
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+  }
+}
+
 function autoGrow() {
   const input = $('#input');
   input.style.height = 'auto';
@@ -911,6 +1062,7 @@ function bindUi() {
   document.addEventListener('click', (e) => {
     if (!e.target.closest('#ctx-menu') && !e.target.closest('#chat-list')) $('#ctx-menu').classList.add('hidden');
     if (!e.target.closest('#model-menu') && !e.target.closest('#btn-model')) toggleModelMenu(false);
+    if (!e.target.closest('#attach-menu') && !e.target.closest('#btn-attach')) toggleAttachMenu(false);
   });
 
   /* Thanh tren */
@@ -1017,6 +1169,41 @@ function bindUi() {
   });
   $('#btn-send').onclick = onSend;
 
+  /* Dinh kem */
+  $('#btn-attach').onclick = (e) => { e.stopPropagation(); toggleAttachMenu(); };
+  $('#attach-menu').onclick = (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    toggleAttachMenu(false);
+    if (btn.dataset.act === 'files') pickAttachFiles();
+    else if (btn.dataset.act === 'folder') pickAttachFolder();
+  };
+  $('#attach-strip').onclick = (e) => {
+    const x = e.target.closest('.att-x');
+    if (!x) return;
+    const chip = x.closest('.att-chip');
+    if (!chip) return;
+    attachments = attachments.filter((a) => a.id !== chip.dataset.id);
+    renderAttachments();
+    updateComposer();
+  };
+  document.addEventListener('paste', (e) => {
+    if (!$('#settings-overlay').classList.contains('hidden')) return;
+    if (!$('#prompt-overlay').classList.contains('hidden')) return;
+    const cd = e.clipboardData;
+    if (!cd) return;
+    const files = [];
+    for (const it of Array.from(cd.items || [])) {
+      if (it.kind === 'file') {
+        const f = it.getAsFile();
+        if (f && /^image\//i.test(f.type)) files.push(f);
+      }
+    }
+    if (!files.length) return;
+    e.preventDefault();
+    files.forEach((f) => { addPastedImage(f); });
+  });
+
   /* Menu model */
   $('#btn-model').onclick = (e) => { e.stopPropagation(); toggleModelMenu(); };
   $('#model-refresh').onclick = async () => {
@@ -1065,6 +1252,7 @@ function bindUi() {
     else if (e.key === 'Escape') {
       if (!$('#settings-overlay').classList.contains('hidden')) closeSettings();
       if (!$('#model-menu').classList.contains('hidden')) toggleModelMenu(false);
+      toggleAttachMenu(false);
       $('#ctx-menu').classList.add('hidden');
     }
   });

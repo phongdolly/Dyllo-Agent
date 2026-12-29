@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
-const VERSION: &str = "1.4.0";
+const VERSION: &str = "1.5.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -322,6 +322,327 @@ fn tools() -> Value {
             }
         }
     ])
+}
+
+// ---------------------------------------------------------------------------
+// Tep dinh kem
+// ---------------------------------------------------------------------------
+
+const MAX_IMAGE_BYTES: u64 = 8_000_000;
+const MAX_ATTACH_TEXT: usize = 60_000;
+const MAX_ATTACH_TOTAL: usize = 120_000;
+const ATTACH_SKIP_DIRS: &[&str] = &[
+    "node_modules", ".git", "target", "dist", "build", ".next", "__pycache__", ".venv", "venv",
+];
+
+fn b64_encode(data: &[u8]) -> String {
+    const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
+    let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
+    for chunk in data.chunks(3) {
+        let b0 = chunk[0];
+        let b1 = *chunk.get(1).unwrap_or(&0);
+        let b2 = *chunk.get(2).unwrap_or(&0);
+        out.push(T[(b0 >> 2) as usize] as char);
+        out.push(T[(((b0 & 3) << 4) | (b1 >> 4)) as usize] as char);
+        out.push(if chunk.len() > 1 { T[(((b1 & 15) << 2) | (b2 >> 6)) as usize] as char } else { '=' });
+        out.push(if chunk.len() > 2 { T[(b2 & 63) as usize] as char } else { '=' });
+    }
+    out
+}
+
+fn b64_decode(s: &str) -> Vec<u8> {
+    let mut out = Vec::new();
+    let mut buf: u32 = 0;
+    let mut bits: u32 = 0;
+    for c in s.bytes() {
+        let v = match c {
+            b'A'..=b'Z' => c - b'A',
+            b'a'..=b'z' => c - b'a' + 26,
+            b'0'..=b'9' => c - b'0' + 52,
+            b'+' => 62,
+            b'/' => 63,
+            _ => continue,
+        };
+        buf = (buf << 6) | v as u32;
+        bits += 6;
+        if bits >= 8 {
+            bits -= 8;
+            out.push(((buf >> bits) & 0xFF) as u8);
+        }
+    }
+    out
+}
+
+fn image_mime(p: &Path) -> Option<&'static str> {
+    let ext = p.extension().and_then(|e| e.to_str()).unwrap_or("").to_lowercase();
+    match ext.as_str() {
+        "png" => Some("image/png"),
+        "jpg" | "jpeg" => Some("image/jpeg"),
+        "gif" => Some("image/gif"),
+        "webp" => Some("image/webp"),
+        "bmp" => Some("image/bmp"),
+        _ => None,
+    }
+}
+
+fn mime_to_ext(mime: &str) -> &'static str {
+    match mime {
+        "image/jpeg" => "jpg",
+        "image/gif" => "gif",
+        "image/webp" => "webp",
+        "image/bmp" => "bmp",
+        _ => "png",
+    }
+}
+
+fn split_data_url(url: &str) -> Option<(String, Vec<u8>)> {
+    let rest = url.strip_prefix("data:")?;
+    let comma = rest.find(',')?;
+    let head = &rest[..comma];
+    let data = &rest[comma + 1..];
+    if !head.contains(";base64") {
+        return None;
+    }
+    let mime = head.split(';').next().unwrap_or("image/png").to_string();
+    Some((mime, b64_decode(data)))
+}
+
+fn sanitize_file_name(name: &str) -> String {
+    let cleaned: String = name
+        .chars()
+        .map(|c| if c.is_ascii_alphanumeric() || c == '.' || c == '_' || c == '-' { c } else { '_' })
+        .collect();
+    let trimmed = cleaned.trim_matches('.').to_string();
+    if trimmed.is_empty() {
+        "anh".to_string()
+    } else {
+        trimmed.chars().take(40).collect()
+    }
+}
+
+fn count_folder_files(dir: &Path, depth: usize, count: &mut usize) {
+    if depth > 5 || *count >= 2000 {
+        return;
+    }
+    let entries: Vec<PathBuf> = match fs::read_dir(dir) {
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+        Err(_) => return,
+    };
+    for p in entries {
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        if p.is_dir() {
+            if ATTACH_SKIP_DIRS.contains(&name.as_str()) {
+                continue;
+            }
+            count_folder_files(&p, depth + 1, count);
+        } else {
+            *count += 1;
+        }
+    }
+}
+
+fn collect_folder(root: &Path, dir: &Path, depth: usize, lines: &mut Vec<String>, files: &mut Vec<PathBuf>, cap: usize) {
+    if depth > 5 || files.len() >= cap {
+        return;
+    }
+    let mut entries: Vec<PathBuf> = match fs::read_dir(dir) {
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect(),
+        Err(_) => return,
+    };
+    entries.sort();
+    for p in entries {
+        if files.len() >= cap {
+            lines.push("... (đã cắt bớt)".to_string());
+            return;
+        }
+        let name = p.file_name().unwrap_or_default().to_string_lossy().to_string();
+        let rel = p
+            .strip_prefix(root)
+            .unwrap_or(&p)
+            .to_string_lossy()
+            .replace('\\', "/");
+        if p.is_dir() {
+            if ATTACH_SKIP_DIRS.contains(&name.as_str()) {
+                lines.push(format!("{rel}/ (bỏ qua)"));
+                continue;
+            }
+            lines.push(format!("{rel}/"));
+            collect_folder(root, &p, depth + 1, lines, files, cap);
+        } else {
+            let size = p.metadata().map(|m| m.len()).unwrap_or(0);
+            lines.push(format!("{rel} ({size} bytes)"));
+            files.push(p);
+        }
+    }
+}
+
+// Tao phan van ban mo ta tep/thu muc dinh kem, va cac part anh (neu co).
+fn attachment_blocks(attachments: &[Value]) -> (String, Vec<Value>) {
+    let mut text = String::new();
+    let mut images: Vec<Value> = Vec::new();
+    let mut budget = MAX_ATTACH_TOTAL;
+    for att in attachments {
+        let kind = att.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
+        let name = att.get("name").and_then(|v| v.as_str()).unwrap_or("tệp");
+        let path_str = att.get("path").and_then(|v| v.as_str()).unwrap_or("");
+        match kind {
+            "image" => {
+                let mut data_url: Option<String> = None;
+                let mut saved_path = path_str.to_string();
+                if !path_str.is_empty() {
+                    let p = Path::new(path_str);
+                    if let Some(mime) = image_mime(p) {
+                        if let Ok(bytes) = fs::read(p) {
+                            if bytes.len() as u64 <= MAX_IMAGE_BYTES {
+                                data_url = Some(format!("data:{mime};base64,{}", b64_encode(&bytes)));
+                            }
+                        }
+                    }
+                } else if let Some(du) = att.get("data_url").and_then(|v| v.as_str()) {
+                    if let Some((mime, bytes)) = split_data_url(du) {
+                        let dir = config_dir().join("attachments");
+                        let _ = fs::create_dir_all(&dir);
+                        let stamp = std::time::SystemTime::now()
+                            .duration_since(std::time::UNIX_EPOCH)
+                            .map(|d| d.as_millis())
+                            .unwrap_or(0);
+                        let base = format!("{stamp}-{}", sanitize_file_name(name));
+                        let low = base.to_lowercase();
+                        let fname = if low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg") || low.ends_with(".webp") || low.ends_with(".gif") || low.ends_with(".bmp") {
+                            base
+                        } else {
+                            format!("{base}.{}", mime_to_ext(&mime))
+                        };
+                        let p = dir.join(fname);
+                        if fs::write(&p, &bytes).is_ok() {
+                            saved_path = p.to_string_lossy().to_string();
+                        }
+                        if bytes.len() as u64 <= MAX_IMAGE_BYTES {
+                            data_url = Some(format!("data:{mime};base64,{}", b64_encode(&bytes)));
+                        }
+                    }
+                }
+                text.push_str(&format!("\n[Ảnh đính kèm: {name}]\n"));
+                if !saved_path.is_empty() {
+                    text.push_str(&format!("Ảnh được lưu tại: {saved_path}\n"));
+                }
+                if let Some(u) = data_url {
+                    images.push(json!({"type": "image_url", "image_url": {"url": u}}));
+                }
+            }
+            "folder" => {
+                if path_str.is_empty() {
+                    continue;
+                }
+                let root = Path::new(path_str);
+                if !root.is_dir() {
+                    text.push_str(&format!("\n[Thư mục đính kèm: {name} — không tìm thấy]\n"));
+                    continue;
+                }
+                let mut lines: Vec<String> = Vec::new();
+                let mut files: Vec<PathBuf> = Vec::new();
+                collect_folder(root, root, 0, &mut lines, &mut files, 80);
+                text.push_str(&format!(
+                    "\n[Thư mục đính kèm: {name} ({path_str})]\nCây thư mục:\n{}\n",
+                    lines.join("\n")
+                ));
+                for f in files {
+                    if budget == 0 {
+                        text.push_str("... (đã đủ giới hạn nội dung đính kèm)\n");
+                        break;
+                    }
+                    let rel = f
+                        .strip_prefix(root)
+                        .unwrap_or(&f)
+                        .to_string_lossy()
+                        .replace('\\', "/");
+                    let size = f.metadata().map(|m| m.len()).unwrap_or(0);
+                    if size > 400_000 {
+                        text.push_str(&format!("--- {rel}: tệp lớn ({size} bytes), không kèm nội dung ---\n"));
+                        continue;
+                    }
+                    match fs::read_to_string(&f) {
+                        Ok(content) => {
+                            let take: String = content.chars().take(budget.min(MAX_ATTACH_TEXT)).collect();
+                            budget = budget.saturating_sub(take.chars().count());
+                            text.push_str(&format!("\n--- {rel} ---\n{take}\n"));
+                        }
+                        Err(_) => text.push_str(&format!("--- {rel}: tệp nhị phân, không đọc được ---\n")),
+                    }
+                }
+            }
+            _ => {
+                if path_str.is_empty() {
+                    continue;
+                }
+                let p = Path::new(path_str);
+                let size = fs::metadata(p).map(|m| m.len()).unwrap_or(0);
+                if size > 600_000 {
+                    text.push_str(&format!(
+                        "\n[Tệp đính kèm: {name} ({path_str}) — tệp lớn {size} bytes, không kèm nội dung]\n"
+                    ));
+                    continue;
+                }
+                match fs::read_to_string(p) {
+                    Ok(content) => {
+                        let take: String = content.chars().take(budget.min(MAX_ATTACH_TEXT)).collect();
+                        budget = budget.saturating_sub(take.chars().count());
+                        text.push_str(&format!("\n[Tệp đính kèm: {name} ({path_str})]\n```\n{take}\n```\n"));
+                    }
+                    Err(_) => text.push_str(&format!(
+                        "\n[Tệp đính kèm: {name} ({path_str}) — tệp nhị phân, không đọc được]\n"
+                    )),
+                }
+            }
+        }
+    }
+    (text, images)
+}
+
+fn has_array_content(messages: &[Value]) -> bool {
+    messages.iter().any(|m| m.get("content").map(|c| c.is_array()).unwrap_or(false))
+}
+
+// Model khong nhan anh: doi cac part thanh van ban de van gui duoc.
+fn flatten_images(messages: &mut Vec<Value>) {
+    for m in messages.iter_mut() {
+        let replaced = match m.get("content") {
+            Some(Value::Array(parts)) => {
+                let joined = parts
+                    .iter()
+                    .map(|p| match p.get("type").and_then(|t| t.as_str()) {
+                        Some("text") => p.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                        Some("image_url") => "[Ảnh đính kèm: model hiện tại không nhận ảnh, chỉ có đường dẫn tệp ảnh ở trên.]".to_string(),
+                        _ => String::new(),
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                Some(joined)
+            }
+            _ => None,
+        };
+        if let Some(s) = replaced {
+            m["content"] = json!(s);
+        }
+    }
+}
+
+// Lich su luu o giao dien: bo part anh de nhe localStorage.
+fn sanitize_history(hist: Vec<Value>) -> Vec<Value> {
+    hist.into_iter()
+        .map(|mut m| {
+            if let Some(Value::Array(parts)) = m.get("content").cloned() {
+                let joined = parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()).map(|s| s.to_string()))
+                    .collect::<Vec<_>>()
+                    .join("\n");
+                m["content"] = json!(joined);
+            }
+            m
+        })
+        .collect()
 }
 
 fn system_prompt(root: &Path) -> String {
@@ -708,7 +1029,7 @@ fn diff_stats(old: &str, new: &str) -> (i64, i64) {
 // Vong lap agent
 // ---------------------------------------------------------------------------
 
-fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, auto_approve: bool) {
+fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool) {
     state.inner.stop.store(false, Ordering::SeqCst);
     state.inner.running.store(true, Ordering::SeqCst);
 
@@ -718,7 +1039,20 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
             messages.push(m);
         }
     }
-    messages.push(json!({"role": "user", "content": text}));
+    let (att_text, att_images) = attachment_blocks(&attachments);
+    let user_text = if att_text.trim().is_empty() {
+        text.clone()
+    } else {
+        format!("{text}\n\n{att_text}")
+    };
+    let user_content = if att_images.is_empty() {
+        json!(user_text)
+    } else {
+        let mut parts: Vec<Value> = vec![json!({"type": "text", "text": user_text})];
+        parts.extend(att_images);
+        Value::Array(parts)
+    };
+    messages.push(json!({"role": "user", "content": user_content}));
 
     let mut tokens_in: u64 = 0;
     let mut tokens_out: u64 = 0;
@@ -729,9 +1063,11 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
             .filter(|m| m.get("role").and_then(|v| v.as_str()) != Some("system"))
             .cloned()
             .collect();
+        let hist = sanitize_history(hist);
         emit(app, json!({"type": "history", "messages": hist}));
     };
 
+    let mut flattened = false;
     'outer: for step in 0..MAX_STEPS {
         if state.inner.stop.load(Ordering::SeqCst) {
             emit(&app, json!({"type": "stopped"}));
@@ -740,8 +1076,20 @@ fn run_agent(app: AppHandle, state: AppState, cfg: Config, root: PathBuf, histor
         let resp = match chat_completion(&cfg, &messages, Some(tools())) {
             Ok(r) => r,
             Err(e) => {
-                emit(&app, json!({"type": "error", "message": e}));
-                break 'outer;
+                if !flattened && has_array_content(&messages) {
+                    flatten_images(&mut messages);
+                    flattened = true;
+                    match chat_completion(&cfg, &messages, Some(tools())) {
+                        Ok(r2) => r2,
+                        Err(e2) => {
+                            emit(&app, json!({"type": "error", "message": e2}));
+                            break 'outer;
+                        }
+                    }
+                } else {
+                    emit(&app, json!({"type": "error", "message": e}));
+                    break 'outer;
+                }
             }
         };
         let usage = resp.get("usage").cloned().unwrap_or_else(|| json!({}));
@@ -1003,7 +1351,7 @@ fn read_text_file(state: State<'_, AppState>, path: String) -> Result<Value, Str
 }
 
 #[tauri::command]
-fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, history: Vec<Value>, auto_approve: bool) -> Result<(), String> {
+fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, history: Vec<Value>, attachments: Vec<Value>, auto_approve: bool) -> Result<(), String> {
     if state.inner.running.load(Ordering::SeqCst) {
         return Err("Dyllo Agent đang bận. Đợi xong hoặc bấm dừng trước.".into());
     }
@@ -1017,7 +1365,7 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, histor
     let root = current_root(&state);
     let st = state.inner().clone();
     thread::spawn(move || {
-        run_agent(app, st, cfg, root, history, text, auto_approve);
+        run_agent(app, st, cfg, root, history, text, attachments, auto_approve);
     });
     Ok(())
 }
@@ -1037,6 +1385,81 @@ fn answer_confirm(state: State<'_, AppState>, ok: bool) {
     if let Some(tx) = sender {
         let _ = tx.send(ok);
     }
+}
+
+#[tauri::command]
+fn describe_attachment(path: String) -> Result<Value, String> {
+    let p = PathBuf::from(path.trim())
+        .canonicalize()
+        .map_err(|_| "Không tìm thấy tệp hoặc thư mục này.".to_string())?;
+    let name = p
+        .file_name()
+        .map(|s| s.to_string_lossy().to_string())
+        .unwrap_or_else(|| p.to_string_lossy().to_string());
+    if p.is_dir() {
+        let mut count = 0usize;
+        count_folder_files(&p, 0, &mut count);
+        return Ok(json!({
+            "name": name,
+            "kind": "folder",
+            "path": p.to_string_lossy(),
+            "size": 0,
+            "file_count": count
+        }));
+    }
+    let meta = fs::metadata(&p).map_err(|e| format!("Không đọc được tệp: {e}"))?;
+    let size = meta.len();
+    if let Some(mime) = image_mime(&p) {
+        if size <= MAX_IMAGE_BYTES {
+            let bytes = fs::read(&p).map_err(|e| format!("Không đọc được ảnh: {e}"))?;
+            return Ok(json!({
+                "name": name,
+                "kind": "image",
+                "path": p.to_string_lossy(),
+                "size": size,
+                "data_url": format!("data:{mime};base64,{}", b64_encode(&bytes))
+            }));
+        }
+    }
+    Ok(json!({
+        "name": name,
+        "kind": "text",
+        "path": p.to_string_lossy(),
+        "size": size
+    }))
+}
+
+#[tauri::command]
+async fn pick_files(app: AppHandle) -> Result<Vec<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = mpsc::channel::<Vec<String>>();
+    app.dialog()
+        .file()
+        .set_title("Chọn tệp để gửi cho Dyllo Agent")
+        .pick_files(move |fs| {
+            let list = fs
+                .unwrap_or_default()
+                .into_iter()
+                .map(|f| f.to_string())
+                .collect::<Vec<_>>();
+            let _ = tx.send(list);
+        });
+    rx.recv_timeout(Duration::from_secs(600))
+        .map_err(|_| "Không chọn được tệp".to_string())
+}
+
+#[tauri::command]
+async fn pick_attach_folder(app: AppHandle) -> Result<Option<String>, String> {
+    use tauri_plugin_dialog::DialogExt;
+    let (tx, rx) = mpsc::channel::<Option<String>>();
+    app.dialog()
+        .file()
+        .set_title("Chọn thư mục để gửi cho Dyllo Agent")
+        .pick_folder(move |f| {
+            let _ = tx.send(f.map(|p| p.to_string()));
+        });
+    rx.recv_timeout(Duration::from_secs(600))
+        .map_err(|_| "Không chọn được thư mục".to_string())
 }
 
 #[tauri::command]
@@ -1087,7 +1510,10 @@ pub fn run() {
             send_message,
             stop_agent,
             answer_confirm,
-            pick_directory
+            pick_directory,
+            pick_files,
+            pick_attach_folder,
+            describe_attachment
         ])
         .run(tauri::generate_context!())
         .expect("Lỗi khi chạy Dyllo Agent");
