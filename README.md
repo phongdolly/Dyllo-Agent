@@ -1,15 +1,15 @@
-# Dyllo
+# Dyllo Agent
 
-Dyllo là một AI agent chạy ngay trên máy tính của bạn. Nó dùng API Key từ meoai.top (hoặc bất kỳ API nào tương thích chuẩn OpenAI).
+Dyllo Agent là một AI agent chạy ngay trên máy tính của bạn. Nó dùng API Key từ meoai.top (hoặc bất kỳ API nào tương thích chuẩn OpenAI).
 
-Dyllo có thể:
+Dyllo Agent có thể:
 
 - Xem danh sách thư mục, đọc tệp
 - Tạo tệp mới, ghi đè tệp
 - Sửa một đoạn nhỏ trong tệp
 - Chạy lệnh shell (mặc định sẽ hỏi bạn trước)
 
-Dyllo chỉ dùng thư viện chuẩn của Python, không cần cài thêm gói nào.
+Dyllo Agent chỉ dùng thư viện chuẩn của Python, không cần cài thêm gói nào.
 
 ## Yêu cầu
 
@@ -18,7 +18,7 @@ Dyllo chỉ dùng thư viện chuẩn của Python, không cần cài thêm gói
 ## Cài đặt
 
 1. Tải thư mục này về máy.
-2. Mở terminal trong thư mục Dyllo.
+2. Mở terminal trong thư mục Dyllo-Agent.
 3. Chạy:
 
 ```bat
@@ -29,7 +29,7 @@ Bạn sẽ nhập:
 
 - **API Key**: lấy trong mục API Keys của dashboard meoai.top. Key hiện trên màn hình khi dán, nên hãy nhìn màn hình khi nhập.
 - **Base URL**: mặc định `https://meoai.top/api/v1`. Nếu dashboard ghi địa chỉ khác thì nhập theo đó.
-- **Model**: chọn một model trong danh sách Dyllo in ra. Nhập số thứ tự hoặc tên model.
+- **Model**: chọn một model trong danh sách Dyllo Agent in ra. Nhập số thứ tự hoặc tên model.
 
 Lệnh setup lưu key vào tệp `config.json`. Tệp này đã có trong `.gitignore`, nên không bị đưa lên GitHub. **Không sửa `.gitignore` để bỏ dòng này, và không chia sẻ `config.json`.**
 
@@ -41,12 +41,12 @@ Bạn cũng có thể cấu hình bằng biến môi trường thay vì `config.
 
 ## Dùng giao diện cửa sổ (app)
 
-Nhấp đúp tệp `Dyllo-App.cmd` trong thư mục Dyllo, hoặc nhấp đúp biểu tượng **Dyllo** trên Desktop. App có giao diện tối kiểu Freebuff: thanh bên, khung chat ở giữa và bảng tệp bên phải.
+Nhấp đúp tệp `Dyllo-Agent.cmd` trong thư mục Dyllo-Agent, hoặc nhấp đúp biểu tượng **Dyllo Agent** trên Desktop. App có giao diện tối kiểu Freebuff: thanh bên, khung chat ở giữa và bảng tệp bên phải.
 
 **Thanh bên**
 
 - **＋ Cuộc trò chuyện mới**: mở cuộc trò chuyện trống (phím tắt `Ctrl+N`).
-- **▸ Mở thư mục làm việc…**: chọn thư mục Dyllo được phép đọc và ghi.
+- **▸ Mở thư mục làm việc…**: chọn thư mục Dyllo Agent được phép đọc và ghi.
 - **Tìm cuộc trò chuyện**: gõ để lọc danh sách bên dưới (phím tắt `Ctrl+F`).
 - Danh sách cuộc trò chuyện nhóm theo thư mục. Bấm để mở lại. Bấm chuột phải để **Đổi tên** hoặc **Xoá**.
 - **⚙ Cài đặt**: mở cửa sổ nhập Base URL, API Key, model.
@@ -61,18 +61,18 @@ Nhấp đúp tệp `Dyllo-App.cmd` trong thư mục Dyllo, hoặc nhấp đúp b
 **Khung chat**
 
 - Nhập việc cần làm vào ô dưới cùng rồi nhấn **Enter**. `Shift+Enter` để xuống dòng.
-- Trong ô nhập có nút chọn **model** nhanh (bấm để đổi model) và ô **Tự chạy lệnh**. Nếu bật ô này, Dyllo chạy lệnh shell mà không hỏi. Mặc định là hỏi trước.
-- Khi Dyllo làm việc, nút gửi thành nút **■** để dừng giữa chừng.
+- Trong ô nhập có nút chọn **model** nhanh (bấm để đổi model) và ô **Tự chạy lệnh**. Nếu bật ô này, Dyllo Agent chạy lệnh shell mà không hỏi. Mặc định là hỏi trước.
+- Khi Dyllo Agent làm việc, nút gửi thành nút **■** để dừng giữa chừng.
 - Mỗi bước công cụ hiện thành thẻ có biểu tượng (Xem thư mục, Đọc tệp, Ghi tệp, Sửa tệp, Chạy lệnh). Bấm vào thẻ để xem tham số và kết quả.
-- Thẻ **Suy nghĩ của Dyllo** hiện phần suy nghĩ của model (thu gọn sẵn). Bấm để mở.
-- Câu trả lời có tên **Dyllo**, chữ markdown, khối mã tô màu và nút **Sao chép**.
+- Thẻ **Suy nghĩ của Dyllo Agent** hiện phần suy nghĩ của model (thu gọn sẵn). Bấm để mở.
+- Câu trả lời có tên **Dyllo Agent**, chữ markdown, khối mã tô màu và nút **Sao chép**.
 - Cuối câu trả lời có thời gian chạy và nút **Xem thay đổi →** mở bảng thay đổi bên phải.
 - Màn hình chào có ô giới thiệu và 6 gợi ý việc mẫu. Bấm để gửi ngay.
 
 **Bảng bên phải**
 
 - Tab **TỆP**: cây tệp của thư mục làm việc. Bấm mũi tên để mở thư mục con, bấm tên tệp để xem trước nội dung. Có nút **↻** để tải lại và nút **✕** để đóng bảng.
-- Tab **THAY ĐỔI**: danh sách tệp Dyllo đã ghi hoặc sửa trong cuộc trò chuyện, kèm số dòng thêm (+), bớt (−). Bấm vào tệp để xem nội dung hiện tại.
+- Tab **THAY ĐỔI**: danh sách tệp Dyllo Agent đã ghi hoặc sửa trong cuộc trò chuyện, kèm số dòng thêm (+), bớt (−). Bấm vào tệp để xem nội dung hiện tại.
 - Màn xem trước có nút **‹ Quay lại** và **Sao chép** nội dung tệp.
 
 **Lịch sử trò chuyện**
@@ -128,15 +128,15 @@ dyllo "liệt kê các tệp trong thư mục này"
 
 ## Lưu ý an toàn
 
-- Dyllo chỉ đọc và ghi tệp bên trong thư mục làm việc. Đường dẫn ra ngoài sẽ bị từ chối.
+- Dyllo Agent chỉ đọc và ghi tệp bên trong thư mục làm việc. Đường dẫn ra ngoài sẽ bị từ chối.
 - Lệnh shell luôn hỏi bạn trước rồi mới chạy. Chỉ dùng `-y` khi bạn tin tưởng nhiệm vụ.
 - Agent có thể sửa hoặc ghi đè tệp. Nên commit hoặc sao lưu trước khi giao việc lớn.
-- Dyllo không gửi gì đi đâu ngoài API của bạn. Key chỉ nằm trong `config.json` trên máy.
+- Dyllo Agent không gửi gì đi đâu ngoài API của bạn. Key chỉ nằm trong `config.json` trên máy.
 
 ## Cấu trúc
 
 ```text
-Dyllo/
+Dyllo-Agent/
 ├─ dyllo.py            lõi agent và dòng lệnh
 ├─ dyllo_app.py        điểm mở app cửa sổ
 ├─ dyllo_gui.py        giao diện chính (thanh bên, chat, cài đặt)
@@ -145,7 +145,7 @@ Dyllo/
 ├─ dyllo_cards.py      thẻ công cụ, thẻ suy nghĩ, hộp thoại
 ├─ dyllo_panel.py      bảng bên phải: cây tệp, thay đổi, xem trước tệp
 ├─ dyllo.cmd           chạy dòng lệnh nhanh cho Windows
-├─ Dyllo-App.cmd       mở app cửa sổ
+├─ Dyllo-Agent.cmd     mở app cửa sổ
 ├─ chats/              lịch sử trò chuyện (tự tạo, đã bị git bỏ qua)
 ├─ config.example.json mẫu cấu hình
 ├─ config.json         cấu hình thật (tự tạo khi setup, đã bị git bỏ qua)

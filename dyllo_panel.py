@@ -1,4 +1,4 @@
-"""Bảng bên phải của Dyllo: cây tệp, danh sách thay đổi và xem trước tệp."""
+"""Bảng bên phải của Dyllo Agent: cây tệp, danh sách thay đổi và xem trước tệp."""
 
 from __future__ import annotations
 
@@ -34,7 +34,7 @@ def file_color(name: str) -> str:
 
 
 def diff_stats(chat: dict | None) -> list:
-    """Các tệp Dyllo đã ghi/sửa trong cuộc trò chuyện, kèm số dòng thêm/bớt."""
+    """Các tệp Dyllo Agent đã ghi/sửa trong cuộc trò chuyện, kèm số dòng thêm/bớt."""
     if not chat:
         return []
     order: list = []
@@ -298,7 +298,7 @@ class WorkspacePanel(tk.Frame):
             tk.Label(box, text="✎", bg=PANEL, fg=DIM, font=FONTS["h1"]).pack()
             tk.Label(box, text="Chưa có thay đổi", bg=PANEL, fg=TEXT,
                      font=FONTS["ui_bold"]).pack(pady=(8, 2))
-            tk.Label(box, text="Khi Dyllo ghi hoặc sửa tệp, tệp sẽ hiện ở đây.",
+            tk.Label(box, text="Khi Dyllo Agent ghi hoặc sửa tệp, tệp sẽ hiện ở đây.",
                      bg=PANEL, fg=DIM, font=FONTS["small"], wraplength=250,
                      justify="center").pack()
             return

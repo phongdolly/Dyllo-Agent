@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Dyllo - AI agent chay tren may, dung API tuong thich OpenAI.
+"""Dyllo Agent - AI agent chay tren may, dung API tuong thich OpenAI.
 
 Cach dung nhanh:
     python dyllo.py setup          # nhap API Key, Base URL, model
@@ -28,7 +28,7 @@ DEFAULT_MAX_STEPS = 40
 MAX_READ_LINES = 400
 MAX_TOOL_OUTPUT = 12000
 
-SYSTEM_PROMPT = """You are Dyllo, a coding agent running on the user's computer (Windows).
+SYSTEM_PROMPT = """You are Dyllo Agent, a coding agent running on the user's computer (Windows).
 Working directory: {root}
 
 You help the user with files, code and shell commands.
@@ -56,7 +56,7 @@ def load_config() -> dict:
                     if isinstance(data.get(k), str) and data[k].strip():
                         cfg[k] = data[k].strip()
         except Exception as e:  # noqa: BLE001
-            print(f"[Dyllo] Không đọc được {CONFIG_PATH.name}: {e}")
+            print(f"[Dyllo Agent] Không đọc được {CONFIG_PATH.name}: {e}")
     env_map = {"base_url": "DYLLO_BASE_URL", "api_key": "DYLLO_API_KEY", "model": "DYLLO_MODEL"}
     for k, env in env_map.items():
         v = os.environ.get(env)
@@ -86,7 +86,7 @@ def api_request(cfg: dict, method: str, path: str, body: dict | None = None,
         "Content-Type": "application/json",
         "Accept": "application/json",
         "Authorization": "Bearer " + cfg["api_key"],
-        "User-Agent": "Dyllo/" + VERSION,
+        "User-Agent": "Dyllo-Agent/" + VERSION,
     }
     last = ""
     for attempt in range(retries):
@@ -105,7 +105,7 @@ def api_request(cfg: dict, method: str, path: str, body: dict | None = None,
                 last = f"HTTP {e.code}: {detail}"
             if (e.code in (429, 500, 502, 503, 504) or overload) and attempt < retries - 1:
                 wait = 3 * (attempt + 1)
-                print(f"[Dyllo] Lỗi {e.code}, thử lại sau {wait} giây...")
+                print(f"[Dyllo Agent] Lỗi {e.code}, thử lại sau {wait} giây...")
                 time.sleep(wait)
                 continue
             raise RuntimeError(last) from e
@@ -113,7 +113,7 @@ def api_request(cfg: dict, method: str, path: str, body: dict | None = None,
             last = f"Không kết nối được tới {url}: {e.reason}"
             if attempt < retries - 1:
                 wait = 2 * (attempt + 1)
-                print(f"[Dyllo] Lỗi kết nối, thử lại sau {wait} giây...")
+                print(f"[Dyllo Agent] Lỗi kết nối, thử lại sau {wait} giây...")
                 time.sleep(wait)
                 continue
             raise RuntimeError(last) from e
@@ -355,7 +355,7 @@ def tool_run_command(root: Path, args: dict, auto_approve: bool, confirm_fn=None
         if confirm_fn is not None:
             ok = confirm_fn(command)
         else:
-            print(f"\n[Dyllo] Sắp chạy lệnh: {command}")
+            print(f"\n[Dyllo Agent] Sắp chạy lệnh: {command}")
             ok = confirm("Cho phép chạy? [y/N] ")
         if not ok:
             return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác."
@@ -473,13 +473,13 @@ class Agent:
         final = None
         for step in range(self.max_steps):
             if self.stop_event.is_set():
-                self.emit("[Dyllo] Đã dừng theo yêu cầu.")
+                self.emit("[Dyllo Agent] Đã dừng theo yêu cầu.")
                 self.event("stopped")
                 return None
             try:
                 resp = chat_completion(self.cfg, self.messages, TOOLS)
             except RuntimeError as e:
-                self.emit(f"[Dyllo] Lỗi gọi API: {e}")
+                self.emit(f"[Dyllo Agent] Lỗi gọi API: {e}")
                 self.event("error", message=str(e))
                 return None
             usage = resp.get("usage") or {}
@@ -489,7 +489,7 @@ class Agent:
             choices = resp.get("choices") or []
             if not choices:
                 msg_err = "API trả về không có lựa chọn nào: " + str(resp)[:400]
-                self.emit("[Dyllo] " + msg_err)
+                self.emit("[Dyllo Agent] " + msg_err)
                 self.event("error", message=msg_err)
                 return None
             msg = choices[0].get("message") or {}
@@ -510,7 +510,7 @@ class Agent:
                 self.event("assistant", text=content.strip(), final=not tool_calls)
             if not tool_calls:
                 if not content:
-                    self.emit("[Dyllo] Model không trả về nội dung.")
+                    self.emit("[Dyllo Agent] Model không trả về nội dung.")
                 break
             self.messages.append({
                 "role": "assistant",
@@ -519,7 +519,7 @@ class Agent:
             })
             for tc in tool_calls:
                 if self.stop_event.is_set():
-                    self.emit("[Dyllo] Đã dừng theo yêu cầu.")
+                    self.emit("[Dyllo Agent] Đã dừng theo yêu cầu.")
                     self.event("stopped")
                     return final
                 fn = tc.get("function") or {}
@@ -559,7 +559,7 @@ class Agent:
                     "content": result,
                 })
         else:
-            self.emit(f"[Dyllo] Đã đạt giới hạn {self.max_steps} bước. Hãy nhắn tiếp để làm tiếp.")
+            self.emit(f"[Dyllo Agent] Đã đạt giới hạn {self.max_steps} bước. Hãy nhắn tiếp để làm tiếp.")
         self.event("done")
         return final
 
@@ -570,7 +570,7 @@ class Agent:
 
 def cmd_setup() -> int:
     cfg = load_config()
-    print("=== Cấu hình Dyllo ===")
+    print("=== Cấu hình Dyllo Agent ===")
     hint = " (Enter để giữ key cũ)" if cfg["api_key"] else ""
     key = input(f"API Key{hint} (dán key roi nhan Enter): ").strip()
     if key:
@@ -610,7 +610,7 @@ def cmd_models() -> int:
     try:
         ids = fetch_models(cfg)
     except RuntimeError as e:
-        print("[Dyllo] Không lấy được danh sách model:", e)
+        print("[Dyllo Agent] Không lấy được danh sách model:", e)
         return 1
     print(f"Base URL: {cfg['base_url']} ({len(ids)} model)")
     for mid in ids:
@@ -619,7 +619,7 @@ def cmd_models() -> int:
 
 
 def cmd_repl(agent: Agent) -> int:
-    print(f"Dyllo {VERSION} | model: {agent.cfg['model']} | thư mục: {agent.root}")
+    print(f"Dyllo Agent {VERSION} | model: {agent.cfg['model']} | thư mục: {agent.root}")
     print("Gõ /help để xem lệnh, /exit để thoát.")
     while True:
         try:
@@ -674,7 +674,7 @@ def main(argv: list[str] | None = None) -> int:
 
     parser = argparse.ArgumentParser(
         prog="dyllo",
-        description="Dyllo - AI agent chay tren may, dung API tuong thich OpenAI.",
+        description="Dyllo Agent - AI agent chay tren may, dung API tuong thich OpenAI.",
         epilog="Lệnh phụ:  dyllo setup  |  dyllo models",
     )
     parser.add_argument("task", nargs="*", help="Nhiệm vụ cần làm. Bỏ trống để vào chế độ trò chuyện.")
@@ -683,7 +683,7 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("-m", "--model", help="Đổi model cho lần chạy này.")
     parser.add_argument("--max-steps", type=int, default=DEFAULT_MAX_STEPS, help="Số bước tối đa mỗi nhiệm vụ.")
     parser.add_argument("--show-reasoning", action="store_true", help="In phần suy nghĩ của model nếu có.")
-    parser.add_argument("--version", action="version", version="Dyllo " + VERSION)
+    parser.add_argument("--version", action="version", version="Dyllo Agent " + VERSION)
     args = parser.parse_args(argv)
 
     cfg = load_config()
@@ -704,7 +704,7 @@ def main(argv: list[str] | None = None) -> int:
                   show_reasoning=args.show_reasoning)
     task = " ".join(args.task).strip()
     if task:
-        print(f"Dyllo {VERSION} | model: {cfg['model']} | thư mục: {root}\n")
+        print(f"Dyllo Agent {VERSION} | model: {cfg['model']} | thư mục: {root}\n")
         final = agent.ask(task)
         print(f"\n[token: {agent.tokens_in} vào, {agent.tokens_out} ra]")
         return 0 if final is not None else 1

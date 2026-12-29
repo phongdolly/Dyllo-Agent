@@ -1,4 +1,4 @@
-"""Thẻ công cụ, thẻ suy nghĩ và hộp thoại cho giao diện Dyllo."""
+"""Thẻ công cụ, thẻ suy nghĩ và hộp thoại cho giao diện Dyllo Agent."""
 
 from __future__ import annotations
 
@@ -51,7 +51,7 @@ def tool_summary(name: str, args: dict) -> str:
 
 
 class ToolCard(tk.Frame):
-    """Một bước công cụ của Dyllo. Bấm vào để xem chi tiết."""
+    """Một bước công cụ của Dyllo Agent. Bấm vào để xem chi tiết."""
 
     def __init__(self, parent: tk.Misc, app, name: str, args: dict, running: bool = True):
         super().__init__(parent, bg=CARD, highlightbackground=BORDER, highlightthickness=1)
@@ -198,7 +198,7 @@ class ReasoningCard(tk.Frame):
         header.pack(fill="x")
         self._dot = icon_tile(header, CARD, "✦", ACCENT, 22)
         self._dot.pack(side="left", padx=(9, 0), pady=6)
-        self._title = tk.Label(header, text="Suy nghĩ của Dyllo", bg=CARD, fg=MUTED,
+        self._title = tk.Label(header, text="Suy nghĩ của Dyllo Agent", bg=CARD, fg=MUTED,
                                font=FONTS["small_bold"])
         self._title.pack(side="left", padx=(8, 0))
         self._chev = tk.Label(header, text="▸", bg=CARD, fg=DIM, font=FONTS["small"], padx=8)

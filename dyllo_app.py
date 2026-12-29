@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
-"""Dyllo App - mở giao diện cửa sổ.
+"""Dyllo Agent - mở giao diện cửa sổ.
 
-Chạy:  nhấp đúp Dyllo-App.cmd  (hoặc: pythonw dyllo_app.py)
+Chạy:  nhấp đúp Dyllo-Agent.cmd  (hoặc: pythonw dyllo_app.py)
 Giao diện nằm trong dyllo_gui.py và các tệp dyllo_theme / dyllo_widgets / dyllo_cards.
 """
 

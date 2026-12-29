@@ -1,4 +1,4 @@
-"""Màu sắc, phông chữ và hàm dùng chung cho giao diện Dyllo."""
+"""Màu sắc, phông chữ và hàm dùng chung cho giao diện Dyllo Agent."""
 
 from __future__ import annotations
 

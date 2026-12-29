@@ -1,4 +1,4 @@
-"""Giao diện chính của Dyllo (cửa sổ app, kiểu thanh bên + khung chat)."""
+"""Giao diện chính của Dyllo Agent (cửa sổ app, kiểu thanh bên + khung chat)."""
 
 from __future__ import annotations
 
@@ -105,7 +105,7 @@ class DylloApp:
         self.panel_visible = False
 
         setup_fonts()
-        root.title(f"Dyllo {dyllo.VERSION}")
+        root.title(f"Dyllo Agent {dyllo.VERSION}")
         root.configure(bg=BG)
         sw, sh = root.winfo_screenwidth(), root.winfo_screenheight()
         w, h = min(1380, max(1020, sw - 60)), min(860, max(620, sh - 80))
@@ -172,7 +172,7 @@ class DylloApp:
         mark.create_text(17, 16, text="D", fill="#1a102e", font=FONTS["brand"])
         brand = tk.Frame(head, bg=SIDEBAR)
         brand.pack(side="left", padx=(10, 0))
-        tk.Label(brand, text="Dyllo", bg=SIDEBAR, fg=TEXT, font=FONTS["brand"], anchor="w").pack(anchor="w")
+        tk.Label(brand, text="Dyllo Agent", bg=SIDEBAR, fg=TEXT, font=FONTS["brand"], anchor="w").pack(anchor="w")
         tk.Label(brand, text="AI coding agent", bg=SIDEBAR, fg=DIM, font=FONTS["tiny"], anchor="w").pack(anchor="w")
         tk.Label(head, text="v" + dyllo.VERSION, bg=SIDEBAR, fg=DIM, font=FONTS["tiny"]).pack(side="right", pady=(2, 0))
 
@@ -398,7 +398,7 @@ class DylloApp:
             padx=14, pady=12, undo=True, width=30,
         )
         self.input.pack(fill="x")
-        self.placeholder = tk.Label(self.input, text="Nhắn việc bạn muốn Dyllo làm…",
+        self.placeholder = tk.Label(self.input, text="Nhắn việc bạn muốn Dyllo Agent làm…",
                                     bg=CARD, fg=DIM, font=FONTS["ui"], cursor="xterm")
         self.placeholder.bind("<Button-1>", lambda e: self.input.focus_set())
         self.input.bind("<Return>", self._on_return)
@@ -726,7 +726,7 @@ class DylloApp:
         canvas.create_polygon(rounded_points(0.5, 0.5, w - 0.5, h - 0.5, 16),
                               smooth=True, splinesteps=28, fill="", outline=BORDER)
         canvas.create_text(24, 40, text="✦", fill=ACCENT, font=FONTS["h1"], anchor="w")
-        canvas.create_text(24, 78, text="Chào bạn, tôi là Dyllo.", fill=TEXT,
+        canvas.create_text(24, 78, text="Chào bạn, tôi là Dyllo Agent.", fill=TEXT,
                            font=FONTS["hero"], anchor="w")
         folder = self.workdir.name or str(self.workdir)
         canvas.create_text(
@@ -819,7 +819,7 @@ class DylloApp:
         badge.create_polygon(rounded_points(0.5, 0.5, 19.5, 19.5, 6), smooth=True,
                              splinesteps=16, fill=ACCENT)
         badge.create_text(10, 10, text="D", fill="#1a102e", font=FONTS["small_bold"])
-        tk.Label(head, text="Dyllo", bg=BG, fg=ACCENT, font=FONTS["small_bold"]).pack(
+        tk.Label(head, text="Dyllo Agent", bg=BG, fg=ACCENT, font=FONTS["small_bold"]).pack(
             side="left", padx=(7, 0))
         view = MarkdownView(wrap, text, self._content_width() - 6)
         view.pack(anchor="w")
@@ -1016,7 +1016,7 @@ class DylloApp:
                     try:
                         self.root.lift()
                         ok = ConfirmDialog.ask(
-                            self.root, "Dyllo hỏi", "Cho phép chạy lệnh này?",
+                            self.root, "Dyllo Agent hỏi", "Cho phép chạy lệnh này?",
                             detail=command, confirm_text="Cho phép", cancel_text="Từ chối",
                         )
                     finally:
@@ -1210,7 +1210,7 @@ class DylloApp:
                 self._sidebar_item(c, c.get("id") == cur_id)
         if not chats:
             msg = ("Không tìm thấy cuộc trò chuyện." if q
-                   else "Chưa có cuộc trò chuyện. Hãy nhắn việc đầu tiên cho Dyllo.")
+                   else "Chưa có cuộc trò chuyện. Hãy nhắn việc đầu tiên cho Dyllo Agent.")
             tk.Label(self.sidebar_list, text=msg, bg=SIDEBAR, fg=DIM, font=FONTS["small"],
                      wraplength=220, justify="left").pack(anchor="w", padx=16, pady=12)
         self.sidebar_scroll.refresh()
@@ -1373,7 +1373,7 @@ class DylloApp:
     def _on_close(self) -> None:
         if self.busy:
             ok = ConfirmDialog.ask(
-                self.root, "Đóng Dyllo", "Dyllo đang làm việc. Dừng lại và đóng app?",
+                self.root, "Đóng Dyllo Agent", "Dyllo Agent đang làm việc. Dừng lại và đóng app?",
                 confirm_text="Dừng và đóng", cancel_text="Ở lại",
             )
             if not ok:
@@ -1406,13 +1406,13 @@ class DylloApp:
         win = tk.Toplevel(self.root)
         self._settings_win = win
         win.withdraw()
-        win.title("Cài đặt Dyllo")
+        win.title("Cài đặt Dyllo Agent")
         win.configure(bg=BG)
         win.transient(self.root)
         win.resizable(False, False)
         wrap = tk.Frame(win, bg=BG, padx=26, pady=22)
         wrap.pack(fill="both", expand=True)
-        tk.Label(wrap, text="Cài đặt Dyllo", bg=BG, fg=TEXT, font=FONTS["h2"],
+        tk.Label(wrap, text="Cài đặt Dyllo Agent", bg=BG, fg=TEXT, font=FONTS["h2"],
                  anchor="w").pack(fill="x")
         tk.Label(wrap, text="Dùng API Key của meoai.top hoặc API tương thích OpenAI.",
                  bg=BG, fg=MUTED, font=FONTS["small"], anchor="w").pack(fill="x", pady=(4, 16))

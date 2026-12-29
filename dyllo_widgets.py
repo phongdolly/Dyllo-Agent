@@ -1,4 +1,4 @@
-"""Widget cơ bản cho giao diện Dyllo: vùng cuộn, nút bo góc, hiển thị markdown."""
+"""Widget cơ bản cho giao diện Dyllo Agent: vùng cuộn, nút bo góc, hiển thị markdown."""
 
 from __future__ import annotations
 
