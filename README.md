@@ -41,13 +41,42 @@ Bạn cũng có thể cấu hình bằng biến môi trường thay vì `config.
 
 ## Dùng giao diện cửa sổ (app)
 
-Nhấp đúp tệp `Dyllo-App.cmd` trong thư mục Dyllo. Một cửa sổ chat sẽ mở ra.
+Nhấp đúp tệp `Dyllo-App.cmd` trong thư mục Dyllo, hoặc nhấp đúp biểu tượng **Dyllo** trên Desktop. App có giao diện tối với thanh bên và khung chat.
 
-- Nhập việc cần làm vào ô dưới cùng rồi nhấn **Enter** (hoặc nút **Gửi**).
-- **Thư mục...**: chọn thư mục Dyllo được phép đọc và ghi.
-- **Model...**: nhập API Key, Base URL, model. Nhấn **Lưu** để lưu vào `config.json`.
-- **Cuộc trò chuyện mới**: xoá lịch sử chat.
+**Thanh bên**
+
+- **＋ Cuộc trò chuyện mới**: mở cuộc trò chuyện trống (phím tắt `Ctrl+N`).
+- **▸ Mở thư mục làm việc…**: chọn thư mục Dyllo được phép đọc và ghi.
+- **Tìm cuộc trò chuyện**: gõ để lọc danh sách bên dưới (phím tắt `Ctrl+F`).
+- Danh sách cuộc trò chuyện nhóm theo thư mục. Bấm để mở lại. Bấm chuột phải để **Đổi tên** hoặc **Xoá**.
+- **⚙ Cài đặt**: mở cửa sổ nhập Base URL, API Key, model.
+
+**Thanh trên**
+
+- Nút **☰**: ẩn hoặc hiện thanh bên.
+- Nút tên thư mục: đổi thư mục làm việc.
+- **Model**: đổi nhanh model. Nút **⚙** mở cài đặt.
+
+**Khung chat**
+
+- Nhập việc cần làm vào ô dưới cùng rồi nhấn **Enter**. `Shift+Enter` để xuống dòng.
+- Khi Dyllo làm việc, nút gửi thành nút **■** để dừng giữa chừng.
+- Mỗi bước công cụ hiện thành thẻ (Xem thư mục, Đọc tệp, Ghi tệp, Sửa tệp, Chạy lệnh). Bấm vào thẻ để xem tham số và kết quả.
+- Thẻ **Suy nghĩ** hiện phần suy nghĩ của model (thu gọn sẵn). Bấm để mở.
+- Cuối câu trả lời có thời gian chạy và danh sách tệp đã thay đổi.
+- Màn hình chào có 4 gợi ý việc mẫu. Bấm để gửi ngay.
 - Ô **Tự chạy lệnh**: nếu bật, Dyllo chạy lệnh shell mà không hỏi. Mặc định là hỏi trước.
+
+**Lịch sử trò chuyện**
+
+App tự lưu mỗi cuộc trò chuyện vào thư mục `chats/` (tệp JSON). Thư mục này đã có trong `.gitignore`, nên không bị đưa lên GitHub. Lịch sử vẫn còn khi mở lại app. Xoá một cuộc trò chuyện bằng chuột phải trong thanh bên, hoặc xoá tệp trong `chats/`.
+
+**Cài đặt**
+
+- **Base URL**: mặc định `https://meoai.top/api/v1`.
+- **API Key**: nút **Hiện/Ẩn** để xem hoặc che key.
+- **Model**: chọn trong danh sách, hoặc bấm **Lấy danh sách model** để tải lại.
+- Bấm **Lưu** để ghi vào `config.json`.
 
 ## Cách dùng dòng lệnh
 
@@ -100,10 +129,15 @@ dyllo "liệt kê các tệp trong thư mục này"
 
 ```text
 Dyllo/
-├─ dyllo.py            chương trình chính (dòng lệnh)
-├─ dyllo_app.py        giao diện cửa sổ (app)
+├─ dyllo.py            lõi agent và dòng lệnh
+├─ dyllo_app.py        điểm mở app cửa sổ
+├─ dyllo_gui.py        giao diện chính (thanh bên, chat, cài đặt)
+├─ dyllo_theme.py      màu sắc, phông chữ, hàm dùng chung
+├─ dyllo_widgets.py    vùng cuộn, nút bo góc, hiển thị markdown
+├─ dyllo_cards.py      thẻ công cụ, thẻ suy nghĩ, hộp thoại
 ├─ dyllo.cmd           chạy dòng lệnh nhanh cho Windows
 ├─ Dyllo-App.cmd       mở app cửa sổ
+├─ chats/              lịch sử trò chuyện (tự tạo, đã bị git bỏ qua)
 ├─ config.example.json mẫu cấu hình
 ├─ config.json         cấu hình thật (tự tạo khi setup, đã bị git bỏ qua)
 ├─ .gitignore

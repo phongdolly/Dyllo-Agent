@@ -14,12 +14,13 @@ import json
 import os
 import subprocess
 import sys
+import threading
 import time
 import urllib.error
 import urllib.request
 from pathlib import Path
 
-VERSION = "1.0.0"
+VERSION = "1.1.0"
 APP_DIR = Path(__file__).resolve().parent
 CONFIG_PATH = APP_DIR / "config.json"
 DEFAULT_BASE_URL = "https://meoai.top/api/v1"
@@ -323,7 +324,25 @@ def tool_replace_in_file(root: Path, args: dict) -> str:
     return f"Đã thay {count} chỗ trong {args['path']}."
 
 
-def tool_run_command(root: Path, args: dict, auto_approve: bool, confirm_fn=None) -> str:
+def _kill_process(proc: subprocess.Popen) -> None:
+    try:
+        if os.name == "nt":
+            subprocess.run(
+                ["taskkill", "/F", "/T", "/PID", str(proc.pid)],
+                capture_output=True,
+                creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
+            )
+        else:
+            proc.kill()
+    except Exception:  # noqa: BLE001
+        try:
+            proc.kill()
+        except Exception:  # noqa: BLE001
+            pass
+
+
+def tool_run_command(root: Path, args: dict, auto_approve: bool, confirm_fn=None,
+                     stop_event: threading.Event | None = None) -> str:
     command = (args.get("command") or "").strip()
     if not command:
         return "LỖI: thiếu command"
@@ -341,26 +360,50 @@ def tool_run_command(root: Path, args: dict, auto_approve: bool, confirm_fn=None
         if not ok:
             return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác."
     try:
-        proc = subprocess.run(
-            command, shell=True, cwd=str(root), capture_output=True, text=True,
-            encoding="utf-8", errors="replace", timeout=timeout,
+        proc = subprocess.Popen(
+            command, shell=True, cwd=str(root), stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE, text=True, encoding="utf-8", errors="replace",
+            creationflags=getattr(subprocess, "CREATE_NO_WINDOW", 0),
         )
-    except subprocess.TimeoutExpired:
-        return f"LỖI: lệnh chạy quá {timeout} giây."
     except OSError as e:
         return f"LỖI: {e}"
+    deadline = time.time() + timeout
+    stopped = False
+    timed_out = False
+    while True:
+        try:
+            stdout, stderr = proc.communicate(timeout=0.15)
+            break
+        except subprocess.TimeoutExpired:
+            if stop_event is not None and stop_event.is_set():
+                stopped = True
+                _kill_process(proc)
+                break
+            if time.time() > deadline:
+                timed_out = True
+                _kill_process(proc)
+                break
+    if stopped or timed_out:
+        try:
+            proc.communicate(timeout=2)
+        except Exception:  # noqa: BLE001
+            pass
+        if stopped:
+            return "LỖI: người dùng đã dừng lệnh."
+        return f"LỖI: lệnh chạy quá {timeout} giây."
     parts = []
-    if proc.stdout:
-        parts.append(proc.stdout)
-    if proc.stderr:
-        parts.append("[stderr]\n" + proc.stderr)
+    if stdout:
+        parts.append(stdout)
+    if stderr:
+        parts.append("[stderr]\n" + stderr)
     out = "\n".join(parts).strip() or "(không có output)"
     if len(out) > MAX_TOOL_OUTPUT:
         out = out[:MAX_TOOL_OUTPUT] + f"\n... (đã cắt bớt, tổng {len(out)} ký tự)"
     return f"[exit code {proc.returncode}]\n{out}"
 
 
-def execute_tool(root: Path, name: str, args: dict, auto_approve: bool, confirm_fn=None) -> str:
+def execute_tool(root: Path, name: str, args: dict, auto_approve: bool, confirm_fn=None,
+                 stop_event: threading.Event | None = None) -> str:
     try:
         if name == "list_dir":
             return tool_list_dir(root, args)
@@ -371,7 +414,7 @@ def execute_tool(root: Path, name: str, args: dict, auto_approve: bool, confirm_
         if name == "replace_in_file":
             return tool_replace_in_file(root, args)
         if name == "run_command":
-            return tool_run_command(root, args, auto_approve, confirm_fn)
+            return tool_run_command(root, args, auto_approve, confirm_fn, stop_event)
         return f"LỖI: không có công cụ tên {name}"
     except KeyError as e:
         return f"LỖI: thiếu tham số {e}"
@@ -393,8 +436,9 @@ def brief_args(args: dict) -> str:
 class Agent:
     def __init__(self, cfg: dict, root: Path, auto_approve: bool = False,
                  max_steps: int = DEFAULT_MAX_STEPS, show_reasoning: bool = False,
-                 emit=None, confirm_fn=None):
+                 emit=None, confirm_fn=None, on_event=None, messages: list | None = None):
         self.emit = emit or print
+        self.on_event = on_event
         self.confirm_fn = confirm_fn
         self.cfg = cfg
         self.root = root
@@ -404,38 +448,66 @@ class Agent:
         self.messages: list = [
             {"role": "system", "content": SYSTEM_PROMPT.format(root=str(root))}
         ]
+        if messages:
+            for m in messages:
+                if isinstance(m, dict) and m.get("role") and m.get("role") != "system":
+                    self.messages.append(m)
         self.tokens_in = 0
         self.tokens_out = 0
+        self.changed_files: list[str] = []
+        self.stop_event = threading.Event()
+
+    def history(self) -> list:
+        """Các tin nhắn hội thoại (bỏ phần system), dùng để lưu lại."""
+        return [m for m in self.messages if m.get("role") != "system"]
+
+    def event(self, kind: str, **data) -> None:
+        if self.on_event is not None:
+            try:
+                self.on_event({"type": kind, **data})
+            except Exception:  # noqa: BLE001
+                pass
 
     def ask(self, text: str) -> str | None:
         self.messages.append({"role": "user", "content": text})
         final = None
-        for _ in range(self.max_steps):
+        for step in range(self.max_steps):
+            if self.stop_event.is_set():
+                self.emit("[Dyllo] Đã dừng theo yêu cầu.")
+                self.event("stopped")
+                return None
             try:
                 resp = chat_completion(self.cfg, self.messages, TOOLS)
             except RuntimeError as e:
                 self.emit(f"[Dyllo] Lỗi gọi API: {e}")
+                self.event("error", message=str(e))
                 return None
             usage = resp.get("usage") or {}
             self.tokens_in += int(usage.get("prompt_tokens") or 0)
             self.tokens_out += int(usage.get("completion_tokens") or 0)
+            self.event("usage", tokens_in=self.tokens_in, tokens_out=self.tokens_out)
             choices = resp.get("choices") or []
             if not choices:
-                self.emit("[Dyllo] API trả về không có lựa chọn nào: " + str(resp)[:400])
+                msg_err = "API trả về không có lựa chọn nào: " + str(resp)[:400]
+                self.emit("[Dyllo] " + msg_err)
+                self.event("error", message=msg_err)
                 return None
             msg = choices[0].get("message") or {}
             reasoning = msg.get("reasoning_content") or msg.get("reasoning")
-            if reasoning and self.show_reasoning:
-                self.emit(f"[suy nghĩ] {reasoning}")
+            if reasoning:
+                if self.show_reasoning:
+                    self.emit(f"[suy nghĩ] {reasoning}")
+                self.event("reasoning", text=str(reasoning))
             content = msg.get("content")
             if isinstance(content, list):
                 content = "".join(
                     part.get("text", "") for part in content if isinstance(part, dict)
                 )
+            tool_calls = msg.get("tool_calls") or []
             if content and content.strip():
                 self.emit(content.strip())
                 final = content.strip()
-            tool_calls = msg.get("tool_calls") or []
+                self.event("assistant", text=content.strip(), final=not tool_calls)
             if not tool_calls:
                 if not content:
                     self.emit("[Dyllo] Model không trả về nội dung.")
@@ -446,25 +518,49 @@ class Agent:
                 "tool_calls": tool_calls,
             })
             for tc in tool_calls:
+                if self.stop_event.is_set():
+                    self.emit("[Dyllo] Đã dừng theo yêu cầu.")
+                    self.event("stopped")
+                    return final
                 fn = tc.get("function") or {}
                 name = fn.get("name", "")
+                tc_id = tc.get("id", "") or f"call_{step}"
                 raw_args = fn.get("arguments") or "{}"
+                targs: dict = {}
+                parse_err = None
                 try:
-                    targs = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
-                    if not isinstance(targs, dict):
-                        targs = {}
+                    parsed = json.loads(raw_args) if isinstance(raw_args, str) else raw_args
+                    if isinstance(parsed, dict):
+                        targs = parsed
                 except json.JSONDecodeError:
-                    result = f"LỖI: arguments không hợp lệ: {str(raw_args)[:200]}"
+                    parse_err = f"LỖI: arguments không hợp lệ: {str(raw_args)[:200]}"
+                self.event("tool_start", id=tc_id, name=name, args=targs)
+                duration = 0.0
+                ok = False
+                if parse_err:
+                    result = parse_err
                 else:
                     self.emit(f"  -> {name} {brief_args(targs)}")
-                    result = execute_tool(self.root, name, targs, self.auto_approve, self.confirm_fn)
+                    started = time.time()
+                    result = execute_tool(self.root, name, targs, self.auto_approve,
+                                          self.confirm_fn, self.stop_event)
+                    duration = time.time() - started
+                    ok = not str(result).startswith("LỖI:") and "Người dùng đã từ chối" not in str(result)
+                self.event("tool_end", id=tc_id, name=name, args=targs, result=result,
+                           ok=ok, duration=duration)
+                if ok and name in ("write_file", "replace_in_file"):
+                    path = str(targs.get("path") or "")
+                    if path:
+                        self.changed_files.append(path)
+                        self.event("file_changed", path=path, action=name)
                 self.messages.append({
                     "role": "tool",
-                    "tool_call_id": tc.get("id", ""),
+                    "tool_call_id": tc_id,
                     "content": result,
                 })
         else:
             self.emit(f"[Dyllo] Đã đạt giới hạn {self.max_steps} bước. Hãy nhắn tiếp để làm tiếp.")
+        self.event("done")
         return final
 
 
