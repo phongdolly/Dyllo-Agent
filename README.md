@@ -27,7 +27,7 @@ python dyllo.py setup
 
 Bạn sẽ nhập:
 
-- **API Key**: lấy trong mục API Keys của dashboard meoai.top.
+- **API Key**: lấy trong mục API Keys của dashboard meoai.top. Key hiện trên màn hình khi dán, nên hãy nhìn màn hình khi nhập.
 - **Base URL**: mặc định `https://meoai.top/api/v1`. Nếu dashboard ghi địa chỉ khác thì nhập theo đó.
 - **Model**: chọn một model trong danh sách Dyllo in ra. Nhập số thứ tự hoặc tên model.
 
@@ -39,7 +39,17 @@ Bạn cũng có thể cấu hình bằng biến môi trường thay vì `config.
 - `DYLLO_BASE_URL`
 - `DYLLO_MODEL`
 
-## Cách dùng
+## Dùng giao diện cửa sổ (app)
+
+Nhấp đúp tệp `Dyllo.cmd` trong thư mục Dyllo. Một cửa sổ chat sẽ mở ra.
+
+- Nhập việc cần làm vào ô dưới cùng rồi nhấn **Enter** (hoặc nút **Gửi**).
+- **Thư mục...**: chọn thư mục Dyllo được phép đọc và ghi.
+- **Model...**: nhập API Key, Base URL, model. Nhấn **Lưu** để lưu vào `config.json`.
+- **Cuộc trò chuyện mới**: xoá lịch sử chat.
+- Ô **Tự chạy lệnh**: nếu bật, Dyllo chạy lệnh shell mà không hỏi. Mặc định là hỏi trước.
+
+## Cách dùng dòng lệnh
 
 Chạy một nhiệm vụ rồi thoát:
 
@@ -90,8 +100,10 @@ dyllo "liệt kê các tệp trong thư mục này"
 
 ```text
 Dyllo/
-├─ dyllo.py            chương trình chính
-├─ dyllo.cmd           lệnh chạy nhanh cho Windows
+├─ dyllo.py            chương trình chính (dòng lệnh)
+├─ dyllo_app.py        giao diện cửa sổ (app)
+├─ dyllo.cmd           chạy dòng lệnh nhanh cho Windows
+├─ Dyllo.cmd           mở app cửa sổ
 ├─ config.example.json mẫu cấu hình
 ├─ config.json         cấu hình thật (tự tạo khi setup, đã bị git bỏ qua)
 ├─ .gitignore

@@ -10,7 +10,6 @@ Cach dung nhanh:
 from __future__ import annotations
 
 import argparse
-import getpass
 import json
 import os
 import subprocess
@@ -79,7 +78,7 @@ def save_config(cfg: dict) -> None:
 # --------------------------------------------------------------------------
 
 def api_request(cfg: dict, method: str, path: str, body: dict | None = None,
-                timeout: int = 180, retries: int = 3) -> dict:
+                timeout: int = 180, retries: int = 4) -> dict:
     url = cfg["base_url"].rstrip("/") + path
     data = json.dumps(body).encode("utf-8") if body is not None else None
     headers = {
@@ -97,9 +96,14 @@ def api_request(cfg: dict, method: str, path: str, body: dict | None = None,
                 return json.loads(raw) if raw.strip() else {}
         except urllib.error.HTTPError as e:
             detail = e.read().decode("utf-8", errors="replace")[:600]
-            last = f"HTTP {e.code}: {detail}"
-            if e.code in (429, 500, 502, 503, 504) and attempt < retries - 1:
-                wait = 2 * (attempt + 1)
+            low = detail.lower()
+            overload = "high load" in low or "temporarily unavailable" in low
+            if overload:
+                last = f"Model đang quá tải phía meoai.top (HTTP {e.code}). Thử lại sau ít phút."
+            else:
+                last = f"HTTP {e.code}: {detail}"
+            if (e.code in (429, 500, 502, 503, 504) or overload) and attempt < retries - 1:
+                wait = 3 * (attempt + 1)
                 print(f"[Dyllo] Lỗi {e.code}, thử lại sau {wait} giây...")
                 time.sleep(wait)
                 continue
@@ -319,7 +323,7 @@ def tool_replace_in_file(root: Path, args: dict) -> str:
     return f"Đã thay {count} chỗ trong {args['path']}."
 
 
-def tool_run_command(root: Path, args: dict, auto_approve: bool) -> str:
+def tool_run_command(root: Path, args: dict, auto_approve: bool, confirm_fn=None) -> str:
     command = (args.get("command") or "").strip()
     if not command:
         return "LỖI: thiếu command"
@@ -329,8 +333,12 @@ def tool_run_command(root: Path, args: dict, auto_approve: bool) -> str:
     except (TypeError, ValueError):
         timeout = 60
     if not auto_approve:
-        print(f"\n[Dyllo] Sắp chạy lệnh: {command}")
-        if not confirm("Cho phép chạy? [y/N] "):
+        if confirm_fn is not None:
+            ok = confirm_fn(command)
+        else:
+            print(f"\n[Dyllo] Sắp chạy lệnh: {command}")
+            ok = confirm("Cho phép chạy? [y/N] ")
+        if not ok:
             return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác."
     try:
         proc = subprocess.run(
@@ -352,7 +360,7 @@ def tool_run_command(root: Path, args: dict, auto_approve: bool) -> str:
     return f"[exit code {proc.returncode}]\n{out}"
 
 
-def execute_tool(root: Path, name: str, args: dict, auto_approve: bool) -> str:
+def execute_tool(root: Path, name: str, args: dict, auto_approve: bool, confirm_fn=None) -> str:
     try:
         if name == "list_dir":
             return tool_list_dir(root, args)
@@ -363,7 +371,7 @@ def execute_tool(root: Path, name: str, args: dict, auto_approve: bool) -> str:
         if name == "replace_in_file":
             return tool_replace_in_file(root, args)
         if name == "run_command":
-            return tool_run_command(root, args, auto_approve)
+            return tool_run_command(root, args, auto_approve, confirm_fn)
         return f"LỖI: không có công cụ tên {name}"
     except KeyError as e:
         return f"LỖI: thiếu tham số {e}"
@@ -384,7 +392,10 @@ def brief_args(args: dict) -> str:
 
 class Agent:
     def __init__(self, cfg: dict, root: Path, auto_approve: bool = False,
-                 max_steps: int = DEFAULT_MAX_STEPS, show_reasoning: bool = False):
+                 max_steps: int = DEFAULT_MAX_STEPS, show_reasoning: bool = False,
+                 emit=None, confirm_fn=None):
+        self.emit = emit or print
+        self.confirm_fn = confirm_fn
         self.cfg = cfg
         self.root = root
         self.auto_approve = auto_approve
@@ -403,31 +414,31 @@ class Agent:
             try:
                 resp = chat_completion(self.cfg, self.messages, TOOLS)
             except RuntimeError as e:
-                print(f"[Dyllo] Lỗi gọi API: {e}")
+                self.emit(f"[Dyllo] Lỗi gọi API: {e}")
                 return None
             usage = resp.get("usage") or {}
             self.tokens_in += int(usage.get("prompt_tokens") or 0)
             self.tokens_out += int(usage.get("completion_tokens") or 0)
             choices = resp.get("choices") or []
             if not choices:
-                print("[Dyllo] API trả về không có lựa chọn nào:", str(resp)[:400])
+                self.emit("[Dyllo] API trả về không có lựa chọn nào: " + str(resp)[:400])
                 return None
             msg = choices[0].get("message") or {}
             reasoning = msg.get("reasoning_content") or msg.get("reasoning")
             if reasoning and self.show_reasoning:
-                print(f"[suy nghĩ] {reasoning}")
+                self.emit(f"[suy nghĩ] {reasoning}")
             content = msg.get("content")
             if isinstance(content, list):
                 content = "".join(
                     part.get("text", "") for part in content if isinstance(part, dict)
                 )
             if content and content.strip():
-                print(content.strip())
+                self.emit(content.strip())
                 final = content.strip()
             tool_calls = msg.get("tool_calls") or []
             if not tool_calls:
                 if not content:
-                    print("[Dyllo] Model không trả về nội dung.")
+                    self.emit("[Dyllo] Model không trả về nội dung.")
                 break
             self.messages.append({
                 "role": "assistant",
@@ -445,15 +456,15 @@ class Agent:
                 except json.JSONDecodeError:
                     result = f"LỖI: arguments không hợp lệ: {str(raw_args)[:200]}"
                 else:
-                    print(f"  -> {name} {brief_args(targs)}")
-                    result = execute_tool(self.root, name, targs, self.auto_approve)
+                    self.emit(f"  -> {name} {brief_args(targs)}")
+                    result = execute_tool(self.root, name, targs, self.auto_approve, self.confirm_fn)
                 self.messages.append({
                     "role": "tool",
                     "tool_call_id": tc.get("id", ""),
                     "content": result,
                 })
         else:
-            print(f"[Dyllo] Đã đạt giới hạn {self.max_steps} bước. Hãy nhắn tiếp để làm tiếp.")
+            self.emit(f"[Dyllo] Đã đạt giới hạn {self.max_steps} bước. Hãy nhắn tiếp để làm tiếp.")
         return final
 
 
@@ -465,10 +476,7 @@ def cmd_setup() -> int:
     cfg = load_config()
     print("=== Cấu hình Dyllo ===")
     hint = " (Enter để giữ key cũ)" if cfg["api_key"] else ""
-    try:
-        key = getpass.getpass(f"API Key{hint}: ").strip()
-    except Exception:  # noqa: BLE001
-        key = input(f"API Key{hint}: ").strip()
+    key = input(f"API Key{hint} (dán key roi nhan Enter): ").strip()
     if key:
         cfg["api_key"] = key
     base = input(f"Base URL [{cfg['base_url']}]: ").strip()
