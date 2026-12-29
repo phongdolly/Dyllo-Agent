@@ -258,6 +258,17 @@
       <datalist id="model-options"></datalist>
       <small id="set-status">Chưa kiểm tra kết nối.</small>
     </div>
+    <label class="field">
+      <span>Mức suy luận</span>
+      <select id="set-reason">
+        <option value="">Mặc định (theo model)</option>
+        <option value="none">Tắt</option>
+        <option value="low">Thấp</option>
+        <option value="high">Cao</option>
+        <option value="max">Tối đa</option>
+      </select>
+      <small>Gửi kèm reasoning_effort khi gọi API. Có tác dụng khi API key trên meoai.top đặt “Chỉ khi client không truyền”.</small>
+    </label>
     <div class="modal-actions">
       <button class="btn ghost" id="settings-cancel">Huỷ</button>
       <button class="btn primary" id="settings-save">Lưu</button>

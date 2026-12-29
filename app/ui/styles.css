@@ -575,8 +575,10 @@ svg.gear { stroke-width: 1.8; }
 .btn.sm { padding: 7px 11px; font-size: 12px; border-radius: 9px; white-space: nowrap; }
 .field { display: flex; flex-direction: column; gap: 6px; }
 .field > span { font-size: 12px; font-weight: 600; color: var(--text-2); }
-.field input { width: 100%; background: #080e1a; border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-size: 13px; transition: border-color .15s, box-shadow .15s; }
-.field input:focus { border-color: rgba(62,139,255,.65); box-shadow: 0 0 0 3px rgba(62,139,255,.13); }
+.field input, .field select { width: 100%; background: #080e1a; border: 1px solid var(--line-2); border-radius: 10px; padding: 10px 12px; font-size: 13px; transition: border-color .15s, box-shadow .15s; }
+.field select { cursor: pointer; color: #e5ecf8; }
+.field select option { background: #0b1220; color: #e5ecf8; }
+.field input:focus, .field select:focus { border-color: rgba(62,139,255,.65); box-shadow: 0 0 0 3px rgba(62,139,255,.13); }
 .field small { font-size: 11px; color: var(--text-3); line-height: 1.5; }
 .key-row { display: flex; gap: 8px; align-items: stretch; }
 .key-row input { flex: 1; min-width: 0; }

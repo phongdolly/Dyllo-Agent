@@ -12,7 +12,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, State};
 
-const VERSION: &str = "1.5.1";
+const VERSION: &str = "1.6.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -33,7 +33,19 @@ struct Config {
     #[serde(default)]
     model: String,
     #[serde(default)]
+    reasoning: String,
+    #[serde(default)]
     root: String,
+}
+
+fn clean_reasoning(v: &str) -> String {
+    match v.trim().to_lowercase().as_str() {
+        "none" => "none".to_string(),
+        "low" => "low".to_string(),
+        "high" => "high".to_string(),
+        "max" => "max".to_string(),
+        _ => String::new(),
+    }
 }
 
 fn default_base_url() -> String {
@@ -46,6 +58,7 @@ impl Default for Config {
             base_url: default_base_url(),
             api_key: String::new(),
             model: String::new(),
+            reasoning: String::new(),
             root: String::new(),
         }
     }
@@ -87,6 +100,9 @@ fn load_config() -> Config {
                     cfg.model = v.trim().to_string();
                 }
             }
+            if let Some(v) = data.get("reasoning").and_then(|v| v.as_str()) {
+                cfg.reasoning = clean_reasoning(v);
+            }
             if let Some(v) = data.get("root").and_then(|v| v.as_str()) {
                 cfg.root = v.trim().to_string();
             }
@@ -117,6 +133,7 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         "base_url": if cfg.base_url.trim().is_empty() { DEFAULT_BASE_URL } else { cfg.base_url.trim() },
         "api_key": cfg.api_key.trim(),
         "model": cfg.model.trim(),
+        "reasoning": cfg.reasoning.trim(),
         "root": cfg.root.trim(),
     });
     let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
@@ -216,6 +233,9 @@ fn chat_completion(cfg: &Config, messages: &[Value], tools: Option<Value>) -> Re
         "messages": messages,
         "stream": false,
     });
+    if !cfg.reasoning.is_empty() {
+        body["reasoning_effort"] = json!(cfg.reasoning);
+    }
     if let Some(t) = tools {
         body["tools"] = t;
     }
@@ -1236,19 +1256,23 @@ fn get_settings(state: State<'_, AppState>) -> Value {
         "api_key": cfg.api_key,
         "model": cfg.model,
         "root": root.to_string_lossy(),
+        "reasoning": cfg.reasoning,
         "version": VERSION,
     })
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, base_url: String, api_key: String, model: String) -> Result<Value, String> {
+fn save_settings(state: State<'_, AppState>, base_url: String, api_key: String, model: String, reasoning: Option<String>) -> Result<Value, String> {
     let mut cfg = load_config();
     cfg.base_url = if base_url.trim().is_empty() { DEFAULT_BASE_URL.to_string() } else { base_url.trim().trim_end_matches('/').to_string() };
     cfg.api_key = api_key.trim().to_string();
     cfg.model = model.trim().to_string();
+    if let Some(r) = reasoning {
+        cfg.reasoning = clean_reasoning(&r);
+    }
     cfg.root = current_root(&state).to_string_lossy().to_string();
     save_config(&cfg)?;
-    Ok(json!({"base_url": cfg.base_url, "api_key": cfg.api_key, "model": cfg.model}))
+    Ok(json!({"base_url": cfg.base_url, "api_key": cfg.api_key, "model": cfg.model, "reasoning": cfg.reasoning}))
 }
 
 #[tauri::command]

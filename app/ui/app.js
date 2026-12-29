@@ -85,7 +85,7 @@ function langFromName(name) {
 /* ------------------------------------------------------------------ */
 /* Trang thai                                                          */
 /* ------------------------------------------------------------------ */
-let settings = { base_url: '', api_key: '', model: '', root: '', version: '' };
+let settings = { base_url: '', api_key: '', model: '', reasoning: '', root: '', version: '' };
 let chats = [];
 let currentChatId = null;
 let running = false;
@@ -564,7 +564,7 @@ function toggleModelMenu(force) {
 async function selectModel(name) {
   settings.model = name;
   try {
-    await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: name });
+    await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: name, reasoning: settings.reasoning || '' });
   } catch (e) { toast(String(e)); }
   renderTopbar();
   renderModelMenu();
@@ -620,6 +620,7 @@ function fillSettingsForm() {
   $('#set-base').value = settings.base_url || '';
   $('#set-key').value = settings.api_key || '';
   $('#set-model').value = settings.model || '';
+  $('#set-reason').value = settings.reasoning || '';
   const st = $('#set-status');
   st.textContent = 'Chưa kiểm tra kết nối.';
   st.className = '';
@@ -640,11 +641,13 @@ async function fetchModelsInSettings() {
   const baseUrl = $('#set-base').value.trim();
   const apiKey = $('#set-key').value.trim();
   const model = $('#set-model').value.trim();
+  const reasoning = $('#set-reason').value;
   try {
-    await invoke('save_settings', { baseUrl, apiKey, model });
+    await invoke('save_settings', { baseUrl, apiKey, model, reasoning });
     settings.base_url = baseUrl;
     settings.api_key = apiKey;
     settings.model = model;
+    settings.reasoning = reasoning;
     const list = await invoke('fetch_models');
     models = Array.isArray(list) ? list : [];
     const dl = $('#model-options');
@@ -662,13 +665,15 @@ async function saveSettings() {
   const baseUrl = $('#set-base').value.trim();
   const apiKey = $('#set-key').value.trim();
   const model = $('#set-model').value.trim();
+  const reasoning = $('#set-reason').value;
   if (!apiKey) { toast('Nhập API Key trước khi lưu.'); return; }
   if (!model) { toast('Chọn hoặc nhập model trước khi lưu.'); return; }
   try {
-    await invoke('save_settings', { baseUrl, apiKey, model });
+    await invoke('save_settings', { baseUrl, apiKey, model, reasoning });
     settings.base_url = baseUrl;
     settings.api_key = apiKey;
     settings.model = model;
+    settings.reasoning = reasoning;
     closeSettings();
     renderTopbar();
     updateComposer();
