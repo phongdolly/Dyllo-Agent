@@ -1,0 +1,294 @@
+<!doctype html>
+<html lang="vi">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Dyllo Agent</title>
+<link rel="stylesheet" href="styles.css">
+</head>
+<body>
+
+<!-- Thanh tieu de tu ve -->
+<header id="titlebar" data-tauri-drag-region>
+  <div class="tb-left" data-tauri-drag-region>
+    <div class="brand-mark sm" data-tauri-drag-region>D</div>
+    <span class="tb-title" data-tauri-drag-region>Dyllo Agent</span>
+    <span class="tb-version" id="tb-version" data-tauri-drag-region></span>
+  </div>
+  <div class="tb-right">
+    <button class="win-btn" id="win-min" title="Thu nhỏ">
+      <svg viewBox="0 0 12 12"><path d="M2 6h8"/></svg>
+    </button>
+    <button class="win-btn" id="win-max" title="Phóng to / thu nhỏ">
+      <svg viewBox="0 0 12 12"><rect x="2.2" y="2.2" width="7.6" height="7.6" rx="1"/></svg>
+    </button>
+    <button class="win-btn close" id="win-close" title="Đóng">
+      <svg viewBox="0 0 12 12"><path d="M2.5 2.5l7 7M9.5 2.5l-7 7"/></svg>
+    </button>
+  </div>
+</header>
+
+<div id="app">
+
+  <!-- Thanh ben -->
+  <aside id="sidebar">
+    <div class="sb-brand">
+      <div class="brand-mark">D</div>
+      <div class="sb-brand-text">
+        <div class="sb-brand-name">Dyllo Agent</div>
+        <div class="sb-brand-sub">AI coding agent</div>
+      </div>
+      <span class="sb-version" id="sb-version"></span>
+    </div>
+
+    <button class="btn-new" id="btn-new">
+      <svg viewBox="0 0 16 16"><path d="M8 3.2v9.6M3.2 8h9.6"/></svg>
+      <span>Cuộc trò chuyện mới</span>
+    </button>
+
+    <button class="sb-workspace" id="btn-workspace" title="Đổi thư mục làm việc">
+      <svg viewBox="0 0 16 16"><path d="M2 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.6h5.2c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"/></svg>
+      <span class="grow ellipsis" id="ws-label">Mở thư mục làm việc…</span>
+      <svg class="chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>
+    </button>
+
+    <div class="sb-search">
+      <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>
+      <input id="chat-search" type="text" placeholder="Tìm cuộc trò chuyện…" autocomplete="off" spellcheck="false">
+    </div>
+
+    <div id="chat-list" class="sb-list"></div>
+
+    <div class="sb-bottom">
+      <div class="usage-card">
+        <div class="usage-label">TOKEN ĐÃ DÙNG</div>
+        <div class="usage-value" id="usage-value">0 vào · 0 ra</div>
+      </div>
+      <button class="sb-settings" id="btn-settings" title="Cài đặt (Ctrl+,)">
+        <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
+        <span>Cài đặt</span>
+      </button>
+    </div>
+  </aside>
+
+  <!-- Khu vuc chat -->
+  <main id="main">
+    <div class="glow g1"></div>
+    <div class="glow g2"></div>
+
+    <header id="topbar">
+      <div class="top-left">
+        <button class="icon-btn" id="btn-toggle-sb" title="Ẩn / hiện thanh bên (Ctrl+B)">
+          <svg viewBox="0 0 16 16"><path d="M2.5 4h11M2.5 8h11M2.5 12h11"/></svg>
+        </button>
+        <button class="folder-pill" id="btn-folder" title="Đổi thư mục làm việc">
+          <svg viewBox="0 0 16 16"><path d="M2 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.6h5.2c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"/></svg>
+          <span class="ellipsis" id="top-root">DYLLO</span>
+          <svg class="caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+        </button>
+        <div class="top-title ellipsis" id="top-title">Cuộc trò chuyện mới</div>
+      </div>
+      <div class="top-right">
+        <button class="pill-btn" id="btn-toggle-panel" title="Ẩn / hiện bảng tệp (Ctrl+Shift+E)">
+          <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
+          <span>Tệp</span>
+        </button>
+        <button class="icon-btn" id="btn-settings-2" title="Cài đặt (Ctrl+,)">
+          <svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="2.2"/><path d="M8 1.8v1.6M8 12.6v1.6M1.8 8h1.6M12.6 8h1.6M3.6 3.6l1.1 1.1M11.3 11.3l1.1 1.1M12.4 3.6l-1.1 1.1M4.7 11.3l-1.1 1.1"/></svg>
+        </button>
+      </div>
+    </header>
+
+    <div id="chat-scroll">
+      <section id="hero">
+        <div class="hero-card">
+          <div class="hero-rings"><span></span><span></span><span></span></div>
+          <div class="hero-spark">
+            <svg viewBox="0 0 24 24"><path d="M12 2.5l2.2 6.3 6.3 2.2-6.3 2.2L12 19.5l-2.2-6.3L3.5 11l6.3-2.2z" fill="currentColor"/></svg>
+          </div>
+          <h1>Chào bạn, tôi là <span class="grad">Dyllo Agent.</span></h1>
+          <p>Tôi làm việc trong thư mục <b id="hero-root">DYLLO</b>. Nhắn việc bạn muốn làm, hoặc chọn một gợi ý ở bên dưới.</p>
+        </div>
+        <div class="suggest-label">GỢI Ý BẮT ĐẦU</div>
+        <div class="suggest-grid">
+          <button class="suggest" data-prompt="Tóm tắt thư mục này: liệt kê những tệp và thư mục chính, rồi cho biết dự án này làm gì.">
+            <div class="sg-icon i-blue"><svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg></div>
+            <div class="sg-body"><div class="sg-title">Tóm tắt thư mục này</div><div class="sg-desc">Liệt kê tệp và cho biết thư mục này làm gì.</div></div>
+          </button>
+          <button class="suggest" data-prompt="Tạo một trang web giới thiệu bản thân bằng HTML và CSS trong tệp index.html. Giao diện tối, đẹp và hiện đại.">
+            <div class="sg-icon i-purple"><svg viewBox="0 0 16 16"><path d="M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3M9 3.5L7 12.5"/></svg></div>
+            <div class="sg-body"><div class="sg-title">Tạo trang web đầu tiên</div><div class="sg-desc">Làm trang giới thiệu bản thân bằng HTML, CSS.</div></div>
+          </button>
+          <button class="suggest" data-prompt="Xem các tệp trong thư mục này, tìm lỗi nhỏ và sửa gọn, ít thay đổi.">
+            <div class="sg-icon i-amber"><svg viewBox="0 0 16 16"><path d="M9.5 2.5l4 4-7 7-4.5.5.5-4.5z"/></svg></div>
+            <div class="sg-body"><div class="sg-title">Sửa lỗi trong dự án</div><div class="sg-desc">Tìm lỗi và sửa gọn, ít thay đổi.</div></div>
+          </button>
+          <button class="suggest" data-prompt="Viết một script Python nhỏ, chạy thử và cho tôi xem kết quả.">
+            <div class="sg-icon i-green"><svg viewBox="0 0 16 16"><path d="M5 4l-3 4 3 4M11 4l3 4-3 4"/></svg></div>
+            <div class="sg-body"><div class="sg-title">Viết script Python</div><div class="sg-desc">Viết một script nhỏ rồi chạy thử.</div></div>
+          </button>
+          <button class="suggest" data-prompt="Chọn một tệp mã nguồn quan trọng trong thư mục này, giải thích ngắn gọn nó làm gì.">
+            <div class="sg-icon i-pink"><svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg></div>
+            <div class="sg-body"><div class="sg-title">Giải thích mã nguồn</div><div class="sg-desc">Đọc một tệp và giải thích nó làm gì.</div></div>
+          </button>
+          <button class="suggest" data-prompt="Viết tệp README.md cho dự án trong thư mục này: giới thiệu, cách cài đặt, cách dùng.">
+            <div class="sg-icon i-cyan"><svg viewBox="0 0 16 16"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M6 8h4M6 10.5h4"/></svg></div>
+            <div class="sg-body"><div class="sg-title">Viết README cho dự án</div><div class="sg-desc">Tạo README dễ đọc cho dự án.</div></div>
+          </button>
+        </div>
+      </section>
+
+      <section id="messages"></section>
+    </div>
+
+    <div id="composer-wrap">
+      <div id="composer">
+        <textarea id="input" rows="1" placeholder="Nhắn việc bạn muốn Dyllo Agent làm…" spellcheck="false"></textarea>
+        <div class="composer-row">
+          <button class="model-pill" id="btn-model" title="Đổi model">
+            <span class="spark-dot"></span>
+            <span class="ellipsis" id="model-name">Chưa chọn model</span>
+            <svg class="caret" viewBox="0 0 16 16"><path d="M4.5 6.5L8 10l3.5-3.5"/></svg>
+          </button>
+          <label class="toggle" title="Bật: chạy lệnh shell không hỏi trước">
+            <input type="checkbox" id="auto-run">
+            <span class="toggle-box"></span>
+            <span>Tự chạy lệnh</span>
+          </label>
+          <span class="hint">Enter để gửi · Shift+Enter xuống dòng</span>
+          <button class="send-btn" id="btn-send" title="Gửi (Enter)">
+            <svg class="ic-send" viewBox="0 0 16 16"><path d="M8 13V3M4 7l4-4 4 4"/></svg>
+            <svg class="ic-stop" viewBox="0 0 16 16"><rect x="4" y="4" width="8" height="8" rx="1.5" fill="currentColor" stroke="none"/></svg>
+          </button>
+        </div>
+      </div>
+      <div class="composer-foot">Dyllo Agent chỉ làm việc trong thư mục đã chọn. Lệnh shell luôn hỏi trước, trừ khi bạn bật “Tự chạy lệnh”.</div>
+    </div>
+
+    <!-- Menu model -->
+    <div id="model-menu" class="popup hidden">
+      <div class="popup-head">
+        <span>Chọn model</span>
+        <button class="mini-btn" id="model-refresh" title="Tải lại danh sách model">
+          <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"/></svg>
+        </button>
+      </div>
+      <div id="model-list" class="popup-list"></div>
+    </div>
+  </main>
+
+  <!-- Bang ben phai -->
+  <aside id="panel">
+    <div class="panel-head">
+      <div class="panel-tabs">
+        <button class="ptab active" data-tab="files">TỆP</button>
+        <button class="ptab" data-tab="changes">THAY ĐỔI</button>
+      </div>
+      <div class="panel-actions">
+        <button class="icon-btn sm" id="btn-refresh-tree" title="Tải lại">
+          <svg viewBox="0 0 16 16"><path d="M13 8a5 5 0 1 1-1.5-3.6M13 2.5v3h-3"/></svg>
+        </button>
+        <button class="icon-btn sm" id="btn-close-panel" title="Đóng bảng">
+          <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+        </button>
+      </div>
+    </div>
+    <div class="panel-root">
+      <svg viewBox="0 0 16 16"><path d="M2 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.6h5.2c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"/></svg>
+      <span class="ellipsis" id="panel-root-name">DYLLO</span>
+    </div>
+    <div id="panel-body"></div>
+  </aside>
+</div>
+
+<!-- Hop thoai xac nhan chay lenh -->
+<div class="overlay hidden" id="confirm-overlay">
+  <div class="modal confirm-modal">
+    <div class="modal-icon amber">
+      <svg viewBox="0 0 20 20"><path d="M3.5 5l4.5 5-4.5 5M10.5 5l4.5 5-4.5 5"/></svg>
+    </div>
+    <h2>Dyllo Agent hỏi</h2>
+    <p>Dyllo Agent muốn chạy lệnh sau trong thư mục làm việc:</p>
+    <pre class="confirm-cmd" id="confirm-cmd"></pre>
+    <div class="modal-actions">
+      <button class="btn ghost" id="confirm-deny">Từ chối</button>
+      <button class="btn primary" id="confirm-allow">Cho phép chạy</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hop thoai cai dat -->
+<div class="overlay hidden" id="settings-overlay">
+  <div class="modal settings-modal">
+    <div class="modal-head">
+      <div>
+        <h2>Cài đặt</h2>
+        <p class="sub">Kết nối tới API tương thích chuẩn OpenAI.</p>
+      </div>
+      <button class="icon-btn" id="settings-close" title="Đóng">
+        <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <label class="field">
+      <span>Base URL</span>
+      <input id="set-base" type="text" placeholder="https://meoai.top/api/v1" spellcheck="false" autocomplete="off">
+    </label>
+    <label class="field">
+      <span>API Key</span>
+      <div class="key-row">
+        <input id="set-key" type="password" placeholder="Dán API Key vào đây" spellcheck="false" autocomplete="off">
+        <button class="btn ghost sm" id="set-key-toggle" type="button">Hiện</button>
+      </div>
+      <small>Key chỉ lưu trong tệp cấu hình trên máy bạn: %APPDATA%\Dyllo Agent\config.json</small>
+    </label>
+    <div class="field">
+      <span>Model</span>
+      <div class="key-row">
+        <input id="set-model" type="text" list="model-options" placeholder="Chọn hoặc nhập tên model" spellcheck="false" autocomplete="off">
+        <button class="btn ghost sm" id="set-fetch" type="button">Lấy danh sách model</button>
+      </div>
+      <datalist id="model-options"></datalist>
+      <small id="set-status">Chưa kiểm tra kết nối.</small>
+    </div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="settings-cancel">Huỷ</button>
+      <button class="btn primary" id="settings-save">Lưu</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hop thoai nhap van ban -->
+<div class="overlay hidden" id="prompt-overlay">
+  <div class="modal small-modal">
+    <h2 id="prompt-title">Đổi tên</h2>
+    <input id="prompt-input" type="text" spellcheck="false" autocomplete="off">
+    <div class="modal-actions">
+      <button class="btn ghost" id="prompt-cancel">Huỷ</button>
+      <button class="btn primary" id="prompt-ok">Lưu</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hop thoai xac nhan xoa -->
+<div class="overlay hidden" id="alert-overlay">
+  <div class="modal small-modal">
+    <h2 id="alert-title">Xoá cuộc trò chuyện?</h2>
+    <p id="alert-text" class="sub">Bạn không thể hoàn tác.</p>
+    <div class="modal-actions">
+      <button class="btn ghost" id="alert-cancel">Huỷ</button>
+      <button class="btn danger" id="alert-ok">Xoá</button>
+    </div>
+  </div>
+</div>
+
+<div id="ctx-menu" class="ctx-menu hidden">
+  <button data-act="rename"><svg viewBox="0 0 16 16"><path d="M9.5 2.5l4 4-7 7-4.5.5.5-4.5z"/></svg>Đổi tên</button>
+  <button data-act="delete" class="danger"><svg viewBox="0 0 16 16"><path d="M3 4.5h10M6 4.5V3h4v1.5M4.5 4.5l.6 8.5h5.8l.6-8.5M6.8 7v3.5M9.2 7v3.5"/></svg>Xoá</button>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="markdown.js"></script>
+<script src="app.js"></script>
+</body>
+</html>

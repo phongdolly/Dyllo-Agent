@@ -3,12 +3,9 @@ config.json
 .env
 *.key
 
-# Lịch sử trò chuyện của app (dữ liệu riêng, không đưa lên GitHub)
-chats/
-
-# Python
-__pycache__/
-*.pyc
+# Dữ liệu build
+app/src-tauri/target/
+app/src-tauri/gen/
 
 # Hệ điều hành / editor
 .DS_Store

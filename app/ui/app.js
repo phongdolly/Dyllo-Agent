@@ -1,0 +1,1117 @@
+/* Dyllo Agent - logic giao dien */
+'use strict';
+
+const TAURI = window.__TAURI__ || {};
+const invoke = TAURI.core ? TAURI.core.invoke : async () => { throw new Error('Chi chay trong app Dyllo Agent'); };
+const listen = TAURI.event ? TAURI.event.listen : async () => {};
+let win = null;
+try { win = TAURI.window.getCurrentWindow(); } catch (e) { win = null; }
+
+const $ = (s) => document.querySelector(s);
+const $$ = (s) => Array.from(document.querySelectorAll(s));
+const esc = MD.esc;
+
+/* ------------------------------------------------------------------ */
+/* Bieu tuong                                                          */
+/* ------------------------------------------------------------------ */
+const SVG = {
+  check: '<svg viewBox="0 0 16 16"><path d="M3.5 8.5l3 3 6-6.5"/></svg>',
+  x: '<svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>',
+  chev: '<svg viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>',
+  back: '<svg viewBox="0 0 16 16"><path d="M9.5 3.5L5 8l4.5 4.5"/></svg>',
+  copy: '<svg viewBox="0 0 16 16"><rect x="5.5" y="5.5" width="8" height="8" rx="1.6"/><path d="M10.5 5.5V4A1.5 1.5 0 0 0 9 2.5H4A1.5 1.5 0 0 0 2.5 4v5A1.5 1.5 0 0 0 4 10.5h1.5"/></svg>',
+  sparkle: '<svg viewBox="0 0 16 16"><path d="M8 2l1.5 4.5L14 8l-4.5 1.5L8 14l-1.5-4.5L2 8l4.5-1.5z" fill="currentColor" stroke="none"/></svg>',
+  folder: '<svg viewBox="0 0 16 16"><path d="M2 4.2c0-.7.5-1.2 1.2-1.2h3l1.4 1.6h5.2c.7 0 1.2.5 1.2 1.2v6c0 .7-.5 1.2-1.2 1.2H3.2c-.7 0-1.2-.5-1.2-1.2z"/></svg>',
+  file: '<svg viewBox="0 0 16 16"><path d="M4 2.2h5.2l2.8 2.8v8.8H4z"/><path d="M9 2.2V5h3"/></svg>',
+  fileText: '<svg viewBox="0 0 16 16"><path d="M3.5 2.5h6l3 3v8h-9z"/><path d="M6 8h4M6 10.5h4"/></svg>',
+  code: '<svg viewBox="0 0 16 16"><path d="M5.5 5L2.5 8l3 3M10.5 5l3 3-3 3M9 3.5L7 12.5"/></svg>',
+  globe: '<svg viewBox="0 0 16 16"><circle cx="8" cy="8" r="5.5"/><path d="M2.5 8h11M8 2.5c2 2 2 9 0 11M8 2.5c-2 2-2 9 0 11"/></svg>',
+  image: '<svg viewBox="0 0 16 16"><rect x="2.5" y="3" width="11" height="10" rx="1.8"/><circle cx="6" cy="6.5" r="1"/><path d="M3 11.5l3-3 2.5 2.5 2-1.5 2.5 2"/></svg>',
+  data: '<svg viewBox="0 0 16 16"><path d="M3 4.5c0-1 2.2-1.8 5-1.8s5 .8 5 1.8-2.2 1.8-5 1.8-5-.8-5-1.8zM3 4.5v3.5c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V4.5M3 8v3.5c0 1 2.2 1.8 5 1.8s5-.8 5-1.8V8"/></svg>',
+  terminal: '<svg viewBox="0 0 16 16"><rect x="2" y="3" width="12" height="10" rx="2"/><path d="M4.5 6.5L6.5 8l-2 1.5M8 10h3"/></svg>',
+  list: '<svg viewBox="0 0 16 16"><path d="M3 4h10M3 8h10M3 12h6"/></svg>',
+  edit: '<svg viewBox="0 0 16 16"><path d="M9.5 2.5l4 4-7 7-4.5.5.5-4.5z"/></svg>',
+  replace: '<svg viewBox="0 0 16 16"><path d="M3 5.5h9l-2.2-2.2M13 10.5H4l2.2 2.2"/></svg>',
+  run: '<svg viewBox="0 0 16 16"><path d="M3.5 4.5L7 8l-3.5 3.5M8.5 12h4"/></svg>',
+  warn: '<svg viewBox="0 0 16 16"><path d="M8 2.2l6 10.8H2z"/><path d="M8 6.5v3M8 11.4v.2"/></svg>'
+};
+
+const TOOL_META = {
+  list_dir: { label: 'Xem thư mục', cls: 'i-blue', icon: SVG.list },
+  read_file: { label: 'Đọc tệp', cls: 'i-purple', icon: SVG.fileText },
+  write_file: { label: 'Ghi tệp', cls: 'i-green', icon: SVG.edit },
+  replace_in_file: { label: 'Sửa tệp', cls: 'i-amber', icon: SVG.replace },
+  run_command: { label: 'Chạy lệnh', cls: 'i-pink', icon: SVG.run }
+};
+
+const EXT_GROUPS = {
+  code: ['py', 'js', 'mjs', 'cjs', 'ts', 'tsx', 'jsx', 'rs', 'go', 'java', 'c', 'h', 'cpp', 'hpp', 'cs', 'rb', 'php', 'swift', 'kt', 'lua', 'sql', 'vue', 'svelte'],
+  web: ['html', 'htm', 'css', 'scss', 'sass', 'less'],
+  data: ['json', 'yaml', 'yml', 'toml', 'xml', 'csv', 'tsv', 'ini', 'lock'],
+  run: ['cmd', 'bat', 'ps1', 'sh', 'bash', 'exe', 'msi'],
+  img: ['png', 'jpg', 'jpeg', 'gif', 'webp', 'svg', 'ico', 'bmp'],
+  doc: ['md', 'txt', 'rst', 'pdf', 'doc', 'docx', 'log']
+};
+
+function extOf(name) {
+  const i = String(name).lastIndexOf('.');
+  return i > 0 ? String(name).slice(i + 1).toLowerCase() : '';
+}
+
+function fileIcon(name) {
+  const ext = extOf(name);
+  if (EXT_GROUPS.code.includes(ext)) return { cls: 'file-ic-code', svg: SVG.code };
+  if (EXT_GROUPS.web.includes(ext)) return { cls: 'file-ic-web', svg: SVG.globe };
+  if (EXT_GROUPS.img.includes(ext)) return { cls: 'file-ic-img', svg: SVG.image };
+  if (EXT_GROUPS.data.includes(ext)) return { cls: 'file-ic-data', svg: SVG.data };
+  if (EXT_GROUPS.run.includes(ext)) return { cls: 'file-ic-run', svg: SVG.terminal };
+  if (EXT_GROUPS.doc.includes(ext)) return { cls: 'file-ic-doc', svg: SVG.fileText };
+  return { cls: 'file-ic-doc', svg: SVG.file };
+}
+
+function langFromName(name) {
+  const ext = extOf(name);
+  const map = {
+    py: 'python', js: 'javascript', mjs: 'javascript', cjs: 'javascript', jsx: 'javascript',
+    ts: 'typescript', tsx: 'typescript', rs: 'rust', go: 'go', java: 'java', c: 'c', h: 'c',
+    cpp: 'cpp', hpp: 'cpp', cs: 'csharp', rb: 'ruby', php: 'php', html: 'html', htm: 'html',
+    css: 'css', scss: 'scss', json: 'json', yaml: 'yaml', yml: 'yaml', toml: 'toml',
+    xml: 'xml', md: 'markdown', sh: 'bash', bash: 'bash', ps1: 'powershell', bat: 'bat',
+    cmd: 'bat', sql: 'sql', vue: 'html', svelte: 'html', java: 'java', kt: 'kotlin'
+  };
+  return map[ext] || '';
+}
+
+/* ------------------------------------------------------------------ */
+/* Trang thai                                                          */
+/* ------------------------------------------------------------------ */
+let settings = { base_url: '', api_key: '', model: '', root: '', version: '' };
+let chats = [];
+let currentChatId = null;
+let running = false;
+let activeChatId = null;
+let activeExIndex = -1;
+let models = [];
+let treeExpanded = new Set();
+let treeCache = new Map();
+let treeSeq = 0;
+let previewPath = null;
+let previewContent = '';
+let contextChatId = null;
+let confirmOpen = false;
+const ui = { sidebar: true, panel: true, tab: 'files' };
+
+const LS_CHATS = 'dyllo.chats.v1';
+const LS_UI = 'dyllo.ui.v1';
+const LS_RUN = 'dyllo.autorun';
+
+function loadChats() {
+  try {
+    const data = JSON.parse(localStorage.getItem(LS_CHATS) || '[]');
+    chats = Array.isArray(data) ? data : [];
+  } catch (e) { chats = []; }
+  chats.forEach((c) => {
+    c.exchanges = c.exchanges || [];
+    c.apiMessages = c.apiMessages || [];
+    c.changes = c.changes || [];
+    c.tokens = c.tokens || { in: 0, out: 0 };
+  });
+}
+function saveChats() {
+  try { localStorage.setItem(LS_CHATS, JSON.stringify(chats)); } catch (e) {}
+}
+function loadUi() {
+  try {
+    const p = JSON.parse(localStorage.getItem(LS_UI) || '{}');
+    if (typeof p.sidebar === 'boolean') ui.sidebar = p.sidebar;
+    if (typeof p.panel === 'boolean') ui.panel = p.panel;
+    if (p.tab === 'files' || p.tab === 'changes') ui.tab = p.tab;
+  } catch (e) {}
+  $('#app').classList.toggle('sb-collapsed', !ui.sidebar);
+  $('#app').classList.toggle('panel-collapsed', !ui.panel);
+}
+function saveUi() {
+  try { localStorage.setItem(LS_UI, JSON.stringify(ui)); } catch (e) {}
+}
+
+function uid() { return Date.now().toString(36) + Math.random().toString(36).slice(2, 7); }
+function basename(p) { return String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(p || ''); }
+function folderLabel(p) { return basename(p).toUpperCase() || 'THƯ MỤC'; }
+function currentChat() { return chats.find((c) => c.id === currentChatId) || null; }
+
+function timeAgo(ts) {
+  const s = Math.max(0, Math.floor((Date.now() - (ts || 0)) / 1000));
+  if (s < 60) return 'vừa xong';
+  const m = Math.floor(s / 60);
+  if (m < 60) return m + ' phút';
+  const h = Math.floor(m / 60);
+  if (h < 24) return h + ' giờ';
+  const d = Math.floor(h / 24);
+  if (d < 30) return d + ' ngày';
+  return new Date(ts).toLocaleDateString('vi-VN');
+}
+
+function fmtSize(n) {
+  if (n < 1024) return n + ' B';
+  if (n < 1024 * 1024) return (n / 1024).toFixed(1) + ' KB';
+  return (n / 1024 / 1024).toFixed(2) + ' MB';
+}
+
+function toast(msg, ms) {
+  const t = $('#toast');
+  t.textContent = msg;
+  t.classList.remove('hidden');
+  clearTimeout(toast._t);
+  toast._t = setTimeout(() => t.classList.add('hidden'), ms || 2200);
+}
+
+async function copyText(text) {
+  try {
+    await navigator.clipboard.writeText(text);
+    return true;
+  } catch (e) {
+    try {
+      const ta = document.createElement('textarea');
+      ta.value = text;
+      ta.style.position = 'fixed';
+      ta.style.opacity = '0';
+      document.body.appendChild(ta);
+      ta.select();
+      const ok = document.execCommand('copy');
+      document.body.removeChild(ta);
+      return ok;
+    } catch (e2) { return false; }
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Ve giao dien                                                        */
+/* ------------------------------------------------------------------ */
+function renderAll() {
+  renderTopbar();
+  renderSidebar();
+  renderMessages();
+  renderPanel();
+  updateUsage();
+  updateComposer();
+}
+
+function renderTopbar() {
+  const root = settings.root || '';
+  $('#top-root').textContent = folderLabel(root);
+  $('#ws-label').textContent = basename(root) || 'Mở thư mục làm việc…';
+  $('#hero-root').textContent = folderLabel(root);
+  $('#panel-root-name').textContent = folderLabel(root);
+  const chat = currentChat();
+  $('#top-title').textContent = chat ? chat.title : 'Cuộc trò chuyện mới';
+  $('#model-name').textContent = settings.model || 'Chưa chọn model';
+  $('#btn-toggle-panel').classList.toggle('on', ui.panel);
+}
+
+function renderSidebar() {
+  const q = ($('#chat-search').value || '').trim().toLowerCase();
+  const list = $('#chat-list');
+  const filtered = chats.filter((c) => !q || (c.title || '').toLowerCase().includes(q));
+  if (!filtered.length) {
+    list.innerHTML = '<div class="sb-empty">' + (q
+      ? 'Không tìm thấy cuộc trò chuyện nào.'
+      : 'Chưa có cuộc trò chuyện. Hãy nhắn việc đầu tiên cho Dyllo Agent.') + '</div>';
+    return;
+  }
+  const groups = new Map();
+  filtered.forEach((c) => {
+    const key = c.root || '(chưa có thư mục)';
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(c);
+  });
+  let html = '';
+  for (const [root, items] of groups) {
+    html += '<div class="sb-group-label">THƯ MỤC · ' + esc(folderLabel(root)) + '</div>';
+    items.sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+    for (const c of items) {
+      html += '<div class="chat-item' + (c.id === currentChatId ? ' active' : '') + '" data-id="' + esc(c.id) + '">' +
+        '<span class="ci-title">' + esc(c.title || 'Cuộc trò chuyện') + '</span>' +
+        '<span class="ci-time">' + esc(timeAgo(c.updatedAt)) + '</span></div>';
+    }
+  }
+  list.innerHTML = html;
+}
+
+function argSummary(name, args) {
+  args = args || {};
+  if (name === 'run_command') return String(args.command || '');
+  if (name === 'list_dir') return String(args.path || '.');
+  if (name === 'read_file') {
+    const a = args.start_line ? ':' + args.start_line : '';
+    return String(args.path || '') + a;
+  }
+  return String(args.path || '');
+}
+
+function renderSteps(ex, ei) {
+  let html = '';
+  const steps = ex.steps || [];
+  steps.forEach((st, si) => {
+    if (st.type === 'reasoning') {
+      html += '<div class="card reasoning' + (st.open ? ' open' : '') + '" data-si="' + si + '" data-kind="reasoning">' +
+        '<button class="card-head" type="button">' +
+        '<span class="r-icon">' + SVG.sparkle.replace('<svg ', '<svg width="14" height="14" ') + '</span>' +
+        '<span class="card-title">Suy nghĩ của Dyllo Agent</span>' +
+        '<span class="chev">' + SVG.chev + '</span>' +
+        '</button>' +
+        '<div class="card-body"><div class="reasoning-text">' + esc(st.text) + '</div></div></div>';
+      return;
+    }
+    if (st.type === 'tool') {
+      const meta = TOOL_META[st.name] || { label: st.name, cls: 'i-purple', icon: SVG.sparkle };
+      let status = '';
+      if (st.status === 'running') status = '<span class="spin"></span>';
+      else if (st.ok) status = '<span class="tool-status ok">' + SVG.check + '</span>';
+      else status = '<span class="tool-status err">' + SVG.x + '</span>';
+      const dur = st.status !== 'running' && typeof st.duration === 'number'
+        ? '<span class="tool-dur">' + (st.duration < 0.05 ? '' : st.duration.toFixed(st.duration < 1 ? 2 : 1) + 's') + '</span>'
+        : '';
+      html += '<div class="card tool' + (st.open ? ' open' : '') + '" data-si="' + si + '" data-kind="tool">' +
+        '<button class="card-head" type="button">' +
+        '<span class="tool-icon ' + meta.cls + '">' + meta.icon + '</span>' +
+        '<span class="tool-name">' + esc(meta.label) + '</span>' +
+        '<span class="tool-arg">' + esc(argSummary(st.name, st.args)) + '</span>' +
+        dur + status +
+        '<span class="chev">' + SVG.chev + '</span>' +
+        '</button>' +
+        '<div class="card-body">';
+      if (st.name === 'run_command') {
+        html += '<div class="tool-section-label">LỆNH</div><pre class="tool-pre">' + esc(String((st.args || {}).command || '')) + '</pre>';
+      } else {
+        html += '<div class="tool-section-label">THAM SỐ</div><pre class="tool-pre">' + esc(JSON.stringify(st.args || {}, null, 2)) + '</pre>';
+      }
+      if (st.result != null) {
+        html += '<div class="tool-section-label">KẾT QUẢ</div><pre class="tool-pre' + (st.ok ? '' : ' err') + '">' + esc(String(st.result)) + '</pre>';
+      } else if (st.status === 'running') {
+        html += '<div class="tool-run"><span class="spin" style="width:13px;height:13px;border:2px solid rgba(139,124,246,.25);border-top-color:var(--accent-2);border-radius:50%;display:inline-block;animation:spin .7s linear infinite"></span>Đang chạy…</div>';
+      }
+      html += '</div></div>';
+      return;
+    }
+    if (st.type === 'text') {
+      html += '<div class="md">' + MD.render(st.text) + '</div>';
+    }
+  });
+  return html;
+}
+
+function renderExchange(ex, ei) {
+  const pending = !ex.done && !ex.error;
+  const badge = pending ? '<span class="badge">Đang làm việc</span>' : (ex.stopped ? '<span class="badge">Đã dừng</span>' : '');
+  let html = '<div class="exchange" data-ex="' + ei + '">';
+  html += '<div class="msg-user"><div class="bubble">' + esc(ex.user) + '</div></div>';
+  html += '<div class="msg-assistant"><div class="assistant-avatar">D</div><div class="assistant-body">';
+  html += '<div class="assistant-name">Dyllo Agent' + badge + '</div>';
+  html += renderSteps(ex, ei);
+  if (pending) {
+    html += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span><span>Dyllo Agent đang suy nghĩ…</span></div>';
+  }
+  if (ex.error) {
+    html += '<div class="msg-error">' + SVG.warn + '<div>' + esc(ex.error) + '</div></div>';
+  }
+  html += '</div></div>';
+  if (ex.done) {
+    const chat = currentChat();
+    const dur = (ex.durationMs || 0) / 1000;
+    const hasChanges = chat && chat.changes && chat.changes.length;
+    html += '<div class="msg-footer"><span>' + (dur >= 0.1 ? dur.toFixed(1) + ' giây' : 'xong') + '</span>' +
+      (hasChanges ? '<button class="link-btn" data-act="view-changes" type="button">Xem thay đổi →</button>' : '') +
+      '</div>';
+  }
+  html += '</div>';
+  return html;
+}
+
+function renderMessages(pin) {
+  const sc = $('#chat-scroll');
+  const near = sc.scrollHeight - sc.scrollTop - sc.clientHeight < 160;
+  const chat = currentChat();
+  const hero = $('#hero');
+  const box = $('#messages');
+  if (!chat || !chat.exchanges.length) {
+    hero.classList.remove('hidden');
+    box.innerHTML = '';
+    sc.scrollTop = 0;
+    return;
+  }
+  hero.classList.add('hidden');
+  let html = '';
+  chat.exchanges.forEach((ex, i) => { html += renderExchange(ex, i); });
+  box.innerHTML = html;
+  if (pin || near) sc.scrollTop = sc.scrollHeight;
+}
+
+function updateUsage() {
+  const chat = currentChat();
+  const t = (chat && chat.tokens) || { in: 0, out: 0 };
+  $('#usage-value').textContent = (t.in || 0) + ' vào · ' + (t.out || 0) + ' ra';
+}
+
+function updateComposer() {
+  const btn = $('#btn-send');
+  const input = $('#input');
+  btn.classList.toggle('stop', running);
+  btn.title = running ? 'Dừng' : 'Gửi (Enter)';
+  btn.disabled = !running && !input.value.trim();
+}
+
+/* ---------------- Bang ben phai ---------------- */
+async function loadDir(path) {
+  if (treeCache.has(path)) return treeCache.get(path);
+  try {
+    const res = await invoke('list_dir', { path });
+    treeCache.set(path, res || []);
+    return res || [];
+  } catch (e) {
+    treeCache.set(path, []);
+    return [];
+  }
+}
+
+async function renderTree() {
+  const seq = ++treeSeq;
+  const body = $('#panel-body');
+  const build = async (path) => {
+    const entries = await loadDir(path);
+    let html = '';
+    for (const e of entries) {
+      if (e.is_dir) {
+        const open = treeExpanded.has(e.path);
+        html += '<button class="tree-row' + (open ? ' open' : '') + '" type="button" data-dir="' + esc(e.path) + '">' +
+          '<span class="tw">' + SVG.chev + '</span>' +
+          '<span class="fi folder-ic">' + SVG.folder + '</span>' +
+          '<span class="fname">' + esc(e.name) + '</span></button>';
+        if (open) html += '<div class="tree-children">' + (await build(e.path)) + '</div>';
+      } else {
+        const fi = fileIcon(e.name);
+        html += '<button class="tree-row" type="button" data-file="' + esc(e.path) + '" title="' + esc(e.path) + '">' +
+          '<span class="tw"></span>' +
+          '<span class="fi ' + fi.cls + '">' + fi.svg + '</span>' +
+          '<span class="fname">' + esc(e.name) + '</span>' +
+          '<span class="fsize">' + fmtSize(e.size || 0) + '</span></button>';
+      }
+    }
+    return html || '<div class="tree-empty">(trống)</div>';
+  };
+  const html = await build('');
+  if (seq !== treeSeq || previewPath || ui.tab !== 'files') return;
+  body.innerHTML = html;
+}
+
+function renderChanges() {
+  const chat = currentChat();
+  const changes = (chat && chat.changes) || [];
+  const body = $('#panel-body');
+  if (!changes.length) {
+    body.innerHTML = '<div class="changes-empty">Chưa có thay đổi nào.<br>Khi Dyllo Agent ghi hoặc sửa tệp, tệp sẽ hiện ở đây.</div>';
+    return;
+  }
+  const add = changes.reduce((a, c) => a + (c.added || 0), 0);
+  const rem = changes.reduce((a, c) => a + (c.removed || 0), 0);
+  let html = '<div class="changes-head"><b>' + changes.length + ' tệp</b> đã thay đổi trong cuộc trò chuyện này · ' +
+    '<span class="plus">+' + add + '</span> <span class="minus">−' + rem + '</span></div>';
+  for (const c of changes) {
+    const fi = fileIcon(c.path);
+    const parts = c.path.split('/');
+    const name = parts.pop();
+    const dir = parts.length ? '<small> · ' + esc(parts.join('/')) + '</small>' : '';
+    html += '<button class="change-row" type="button" data-file="' + esc(c.path) + '" title="' + esc(c.path) + '">' +
+      '<span class="fi ' + fi.cls + '">' + fi.svg + '</span>' +
+      '<span class="cpath">' + esc(name) + dir + '</span>' +
+      '<span class="plus">+' + (c.added || 0) + '</span>' +
+      '<span class="minus">−' + (c.removed || 0) + '</span></button>';
+  }
+  body.innerHTML = html;
+}
+
+async function renderPreview() {
+  const body = $('#panel-body');
+  const path = previewPath;
+  body.innerHTML = '<div class="preview"><div class="preview-head">' +
+    '<button class="icon-btn sm" type="button" data-act="back-preview" title="Quay lại">' + SVG.back + '</button>' +
+    '<span class="pname" title="' + esc(path) + '">' + esc(path) + '</span>' +
+    '<button class="mini-btn" type="button" data-act="copy-preview" title="Sao chép nội dung">' + SVG.copy + '</button>' +
+    '</div><div class="preview-meta">Đang tải…</div></div>';
+  let data;
+  try {
+    data = await invoke('read_text_file', { path });
+  } catch (e) {
+    const meta = body.querySelector('.preview-meta');
+    if (meta) meta.textContent = String(e);
+    return;
+  }
+  if (previewPath !== path) return;
+  if (data.binary) {
+    body.innerHTML = '<div class="preview"><div class="preview-head">' +
+      '<button class="icon-btn sm" type="button" data-act="back-preview" title="Quay lại">' + SVG.back + '</button>' +
+      '<span class="pname">' + esc(path) + '</span></div>' +
+      '<div class="changes-empty">Tệp nhị phân (' + fmtSize(data.size || 0) + '), không xem trước được.</div></div>';
+    previewContent = '';
+    return;
+  }
+  previewContent = data.content || '';
+  const lang = langFromName(path);
+  const lines = previewContent.split('\n');
+  const code = lines.map((l, i) => '<span class="ln">' + (i + 1) + '</span>' + MD.highlight(l, lang)).join('\n');
+  let html = '<div class="preview"><div class="preview-head">' +
+    '<button class="icon-btn sm" type="button" data-act="back-preview" title="Quay lại">' + SVG.back + '</button>' +
+    '<span class="pname" title="' + esc(path) + '">' + esc(path) + '</span>' +
+    '<button class="mini-btn" type="button" data-act="copy-preview" title="Sao chép nội dung">' + SVG.copy + '</button>' +
+    '</div>' +
+    '<div class="preview-meta">' + (data.lines || lines.length) + ' dòng · ' + fmtSize(data.size || 0) +
+    (data.truncated ? ' · đã cắt bớt' : '') + '</div>' +
+    '<div class="preview-code"><pre>' + code + '</pre></div>' +
+    (data.truncated ? '<div class="preview-note">Tệp lớn, chỉ hiện phần đầu.</div>' : '') +
+    '</div>';
+  body.innerHTML = html;
+}
+
+function renderPanel() {
+  if (!ui.panel) return;
+  $$('.ptab').forEach((t) => t.classList.toggle('active', t.dataset.tab === ui.tab));
+  if (ui.tab === 'changes') {
+    renderChanges();
+  } else if (previewPath) {
+    renderPreview();
+  } else {
+    renderTree();
+  }
+}
+
+let panelTimer = null;
+function refreshPanelSoon() {
+  treeCache.clear();
+  clearTimeout(panelTimer);
+  panelTimer = setTimeout(() => { if (ui.panel) renderPanel(); }, 120);
+}
+
+function showChangesTab() {
+  ui.panel = true;
+  ui.tab = 'changes';
+  previewPath = null;
+  $('#app').classList.remove('panel-collapsed');
+  saveUi();
+  renderTopbar();
+  renderPanel();
+}
+
+function openPreview(path) {
+  previewPath = path;
+  if (!ui.panel) {
+    ui.panel = true;
+    $('#app').classList.remove('panel-collapsed');
+    saveUi();
+  }
+  renderTopbar();
+  renderPanel();
+}
+
+/* ------------------------------------------------------------------ */
+/* Menu model                                                          */
+/* ------------------------------------------------------------------ */
+async function refreshModels(force, silent) {
+  if (models.length && !force) return models;
+  try {
+    const list = await invoke('fetch_models');
+    models = Array.isArray(list) ? list : [];
+    if (!silent) toast('Đã tải ' + models.length + ' model');
+  } catch (e) {
+    if (!silent) toast(String(e && e.message ? e.message : e), 3200);
+  }
+  return models;
+}
+
+function renderModelMenu() {
+  const box = $('#model-list');
+  if (!models.length) {
+    box.innerHTML = '<div class="popup-empty">Chưa có danh sách model.<br>Bấm nút tải lại ở trên để lấy từ máy chủ, hoặc nhập model trong Cài đặt.</div>';
+    return;
+  }
+  let html = '';
+  for (const m of models) {
+    const sel = m === settings.model;
+    html += '<button class="popup-item' + (sel ? ' sel' : '') + '" type="button" data-model="' + esc(m) + '">' +
+      '<span class="ellipsis">' + esc(m) + '</span>' +
+      (sel ? '<span class="tick">' + SVG.check + '</span>' : '') + '</button>';
+  }
+  box.innerHTML = html;
+}
+
+function toggleModelMenu(force) {
+  const menu = $('#model-menu');
+  const show = typeof force === 'boolean' ? force : menu.classList.contains('hidden');
+  menu.classList.toggle('hidden', !show);
+  if (show) {
+    renderModelMenu();
+    refreshModels(false, true).then(renderModelMenu);
+  }
+}
+
+async function selectModel(name) {
+  settings.model = name;
+  try {
+    await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: name });
+  } catch (e) { toast(String(e)); }
+  renderTopbar();
+  renderModelMenu();
+  toggleModelMenu(false);
+  toast('Đã chọn model ' + name);
+}
+
+/* ------------------------------------------------------------------ */
+/* Hop thoai                                                           */
+/* ------------------------------------------------------------------ */
+function showConfirm(command) {
+  confirmOpen = true;
+  $('#confirm-cmd').textContent = command;
+  $('#confirm-overlay').classList.remove('hidden');
+}
+function hideConfirm() {
+  confirmOpen = false;
+  $('#confirm-overlay').classList.add('hidden');
+}
+
+function askText(title, value) {
+  return new Promise((resolve) => {
+    const ov = $('#prompt-overlay');
+    $('#prompt-title').textContent = title;
+    const input = $('#prompt-input');
+    input.value = value || '';
+    ov.classList.remove('hidden');
+    setTimeout(() => { input.focus(); input.select(); }, 30);
+    const done = (v) => { ov.classList.add('hidden'); $('#prompt-ok').onclick = null; $('#prompt-cancel').onclick = null; input.onkeydown = null; resolve(v); };
+    $('#prompt-ok').onclick = () => done(input.value.trim() || null);
+    $('#prompt-cancel').onclick = () => done(null);
+    input.onkeydown = (e) => {
+      if (e.key === 'Enter') done(input.value.trim() || null);
+      if (e.key === 'Escape') done(null);
+    };
+  });
+}
+
+function askConfirm(title, text, okLabel) {
+  return new Promise((resolve) => {
+    const ov = $('#alert-overlay');
+    $('#alert-title').textContent = title;
+    $('#alert-text').textContent = text || '';
+    $('#alert-ok').textContent = okLabel || 'Xoá';
+    ov.classList.remove('hidden');
+    const done = (v) => { ov.classList.add('hidden'); $('#alert-ok').onclick = null; $('#alert-cancel').onclick = null; resolve(v); };
+    $('#alert-ok').onclick = () => done(true);
+    $('#alert-cancel').onclick = () => done(false);
+  });
+}
+
+function fillSettingsForm() {
+  $('#set-base').value = settings.base_url || '';
+  $('#set-key').value = settings.api_key || '';
+  $('#set-model').value = settings.model || '';
+  const st = $('#set-status');
+  st.textContent = 'Chưa kiểm tra kết nối.';
+  st.className = '';
+}
+function openSettings() {
+  fillSettingsForm();
+  $('#settings-overlay').classList.remove('hidden');
+  setTimeout(() => $('#set-base').focus(), 40);
+}
+function closeSettings() {
+  $('#settings-overlay').classList.add('hidden');
+}
+
+async function fetchModelsInSettings() {
+  const st = $('#set-status');
+  st.className = '';
+  st.textContent = 'Đang kiểm tra kết nối…';
+  const baseUrl = $('#set-base').value.trim();
+  const apiKey = $('#set-key').value.trim();
+  const model = $('#set-model').value.trim();
+  try {
+    await invoke('save_settings', { baseUrl, apiKey, model });
+    settings.base_url = baseUrl;
+    settings.api_key = apiKey;
+    settings.model = model;
+    const list = await invoke('fetch_models');
+    models = Array.isArray(list) ? list : [];
+    const dl = $('#model-options');
+    dl.innerHTML = models.map((m) => '<option value="' + esc(m) + '"></option>').join('');
+    st.className = 'ok';
+    st.textContent = 'Đã kết nối. Có ' + models.length + ' model.';
+    if (models.length && !$('#set-model').value.trim()) $('#set-model').value = models[0];
+  } catch (e) {
+    st.className = 'bad';
+    st.textContent = 'Lỗi: ' + String(e && e.message ? e.message : e);
+  }
+}
+
+async function saveSettings() {
+  const baseUrl = $('#set-base').value.trim();
+  const apiKey = $('#set-key').value.trim();
+  const model = $('#set-model').value.trim();
+  if (!apiKey) { toast('Nhập API Key trước khi lưu.'); return; }
+  if (!model) { toast('Chọn hoặc nhập model trước khi lưu.'); return; }
+  try {
+    await invoke('save_settings', { baseUrl, apiKey, model });
+    settings.base_url = baseUrl;
+    settings.api_key = apiKey;
+    settings.model = model;
+    closeSettings();
+    renderTopbar();
+    updateComposer();
+    toast('Đã lưu cài đặt');
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Thao tac chat                                                       */
+/* ------------------------------------------------------------------ */
+function newChat() {
+  currentChatId = null;
+  previewPath = null;
+  renderAll();
+  $('#input').focus();
+}
+
+function openChat(id) {
+  currentChatId = id;
+  previewPath = null;
+  toggleModelMenu(false);
+  renderAll();
+}
+
+async function pickWorkspace() {
+  try {
+    const picked = await invoke('pick_directory');
+    if (!picked) return;
+    const root = await invoke('set_root', { path: picked });
+    settings.root = root;
+    treeCache.clear();
+    treeExpanded.clear();
+    previewPath = null;
+    renderAll();
+    toast('Thư mục làm việc: ' + basename(root));
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+  }
+}
+
+async function onSend() {
+  if (running) {
+    invoke('stop_agent');
+    return;
+  }
+  const input = $('#input');
+  const text = input.value.trim();
+  if (!text) return;
+  if (!settings.api_key) { toast('Chưa có API Key. Mở Cài đặt để nhập.'); openSettings(); return; }
+  if (!settings.model) { toast('Chưa chọn model. Mở Cài đặt để chọn model.'); openSettings(); return; }
+
+  let chat = currentChat();
+  if (!chat) {
+    chat = {
+      id: uid(),
+      title: text.replace(/\s+/g, ' ').slice(0, 60),
+      root: settings.root,
+      createdAt: Date.now(),
+      updatedAt: Date.now(),
+      exchanges: [],
+      apiMessages: [],
+      tokens: { in: 0, out: 0 },
+      changes: []
+    };
+    chats.unshift(chat);
+    currentChatId = chat.id;
+  }
+  input.value = '';
+  autoGrow();
+  const ex = { user: text, steps: [], done: false, error: null, stopped: false, startedAt: Date.now(), durationMs: 0 };
+  chat.exchanges.push(ex);
+  chat.updatedAt = Date.now();
+  running = true;
+  activeChatId = chat.id;
+  activeExIndex = chat.exchanges.length - 1;
+  saveChats();
+  renderTopbar();
+  renderSidebar();
+  renderMessages(true);
+  updateComposer();
+  try {
+    await invoke('send_message', { text, history: chat.apiMessages || [], autoApprove: $('#auto-run').checked });
+  } catch (e) {
+    ex.error = String(e && e.message ? e.message : e);
+    ex.done = true;
+    running = false;
+    saveChats();
+    renderMessages();
+    updateComposer();
+  }
+  input.focus();
+}
+
+function handleEvent(ev) {
+  if (!ev || !ev.type) return;
+  const chat = chats.find((c) => c.id === activeChatId);
+  const ex = chat && chat.exchanges[activeExIndex];
+  if (ev.type === 'confirm_request') {
+    showConfirm(ev.command);
+    return;
+  }
+  if (!chat || !ex) return;
+  switch (ev.type) {
+    case 'reasoning':
+      ex.steps.push({ type: 'reasoning', text: ev.text || '' });
+      break;
+    case 'assistant':
+      ex.steps.push({ type: 'text', text: ev.text || '', final: !!ev.final });
+      break;
+    case 'tool_start':
+      ex.steps.push({ type: 'tool', id: ev.id, name: ev.name, args: ev.args || {}, status: 'running' });
+      break;
+    case 'tool_end': {
+      let t = ex.steps.find((s) => s.type === 'tool' && s.id === ev.id);
+      if (!t) {
+        for (let i = ex.steps.length - 1; i >= 0; i--) {
+          if (ex.steps[i].type === 'tool' && ex.steps[i].status === 'running') { t = ex.steps[i]; break; }
+        }
+      }
+      if (t) {
+        t.status = ev.ok ? 'done' : 'error';
+        t.ok = !!ev.ok;
+        t.result = ev.result;
+        t.duration = ev.duration;
+        if (ev.args) t.args = ev.args;
+      }
+      break;
+    }
+    case 'usage':
+      chat.tokens = { in: ev.tokens_in || 0, out: ev.tokens_out || 0 };
+      updateUsage();
+      break;
+    case 'file_changed': {
+      chat.changes = chat.changes || [];
+      const old = chat.changes.find((c) => c.path === ev.path);
+      if (old) {
+        old.added += ev.added || 0;
+        old.removed += ev.removed || 0;
+      } else {
+        chat.changes.push({ path: ev.path, added: ev.added || 0, removed: ev.removed || 0 });
+      }
+      refreshPanelSoon();
+      break;
+    }
+    case 'history':
+      chat.apiMessages = ev.messages || [];
+      saveChats();
+      break;
+    case 'error':
+      ex.error = ev.message || 'Lỗi không xác định';
+      ex.done = true;
+      break;
+    case 'stopped':
+      ex.stopped = true;
+      break;
+    case 'done':
+      hideConfirm();
+      running = false;
+      ex.done = true;
+      ex.durationMs = Date.now() - ex.startedAt;
+      chat.updatedAt = Date.now();
+      saveChats();
+      renderSidebar();
+      updateComposer();
+      refreshPanelSoon();
+      break;
+  }
+  renderMessages();
+}
+
+/* ------------------------------------------------------------------ */
+/* Gan su kien                                                         */
+/* ------------------------------------------------------------------ */
+function autoGrow() {
+  const input = $('#input');
+  input.style.height = 'auto';
+  input.style.height = Math.min(input.scrollHeight, 190) + 'px';
+}
+
+function bindUi() {
+  /* Thanh tieu de */
+  if (win) {
+    $('#win-min').onclick = () => win.minimize();
+    $('#win-max').onclick = () => win.toggleMaximize();
+    $('#win-close').onclick = () => win.close();
+  }
+  $('#titlebar').ondblclick = () => { if (win) win.toggleMaximize(); };
+
+  /* Thanh ben */
+  $('#btn-new').onclick = newChat;
+  $('#btn-workspace').onclick = pickWorkspace;
+  $('#btn-folder').onclick = pickWorkspace;
+  $('#btn-settings').onclick = openSettings;
+  $('#btn-settings-2').onclick = openSettings;
+  $('#chat-search').oninput = renderSidebar;
+
+  $('#chat-list').onclick = (e) => {
+    const item = e.target.closest('.chat-item');
+    if (item) openChat(item.dataset.id);
+  };
+  $('#chat-list').oncontextmenu = (e) => {
+    const item = e.target.closest('.chat-item');
+    if (!item) return;
+    e.preventDefault();
+    contextChatId = item.dataset.id;
+    const menu = $('#ctx-menu');
+    menu.classList.remove('hidden');
+    const w = 176, h = 84;
+    menu.style.left = Math.min(e.clientX, window.innerWidth - w - 8) + 'px';
+    menu.style.top = Math.min(e.clientY, window.innerHeight - h - 8) + 'px';
+  };
+  $('#ctx-menu').onclick = async (e) => {
+    const btn = e.target.closest('button');
+    if (!btn) return;
+    $('#ctx-menu').classList.add('hidden');
+    const chat = chats.find((c) => c.id === contextChatId);
+    if (!chat) return;
+    if (btn.dataset.act === 'rename') {
+      const name = await askText('Đổi tên cuộc trò chuyện', chat.title || '');
+      if (name) {
+        chat.title = name;
+        saveChats();
+        renderSidebar();
+        renderTopbar();
+      }
+    } else if (btn.dataset.act === 'delete') {
+      const ok = await askConfirm('Xoá cuộc trò chuyện?', '“' + (chat.title || 'Cuộc trò chuyện') + '” sẽ bị xoá khỏi lịch sử. Bạn không thể hoàn tác.', 'Xoá');
+      if (ok) {
+        chats = chats.filter((c) => c.id !== chat.id);
+        if (currentChatId === chat.id) { currentChatId = null; previewPath = null; }
+        saveChats();
+        renderAll();
+        toast('Đã xoá cuộc trò chuyện');
+      }
+    }
+  };
+  document.addEventListener('click', (e) => {
+    if (!e.target.closest('#ctx-menu') && !e.target.closest('#chat-list')) $('#ctx-menu').classList.add('hidden');
+    if (!e.target.closest('#model-menu') && !e.target.closest('#btn-model')) toggleModelMenu(false);
+  });
+
+  /* Thanh tren */
+  $('#btn-toggle-sb').onclick = () => {
+    ui.sidebar = !ui.sidebar;
+    $('#app').classList.toggle('sb-collapsed', !ui.sidebar);
+    saveUi();
+  };
+  $('#btn-toggle-panel').onclick = () => {
+    ui.panel = !ui.panel;
+    $('#app').classList.toggle('panel-collapsed', !ui.panel);
+    saveUi();
+    renderTopbar();
+    if (ui.panel) renderPanel();
+  };
+  $('#btn-close-panel').onclick = () => {
+    ui.panel = false;
+    $('#app').classList.add('panel-collapsed');
+    saveUi();
+    renderTopbar();
+  };
+  $('#btn-refresh-tree').onclick = async () => {
+    treeCache.clear();
+    const root = settings.root;
+    if (!root) return;
+    previewPath = null;
+    renderPanel();
+    toast('Đã tải lại thư mục');
+  };
+  $$('.ptab').forEach((t) => {
+    t.onclick = () => {
+      ui.tab = t.dataset.tab;
+      previewPath = null;
+      saveUi();
+      renderPanel();
+    };
+  });
+
+  /* Noi dung chat */
+  $('#hero').onclick = (e) => {
+    const btn = e.target.closest('.suggest');
+    if (!btn) return;
+    $('#input').value = btn.dataset.prompt || '';
+    autoGrow();
+    updateComposer();
+    onSend();
+  };
+  $('#messages').onclick = async (e) => {
+    const copyBtn = e.target.closest('.cb-copy');
+    if (copyBtn) {
+      const block = copyBtn.closest('.codeblock');
+      const code = block ? block.querySelector('pre').textContent : '';
+      const ok = await copyText(code);
+      copyBtn.textContent = ok ? 'Đã chép' : 'Lỗi chép';
+      setTimeout(() => { copyBtn.textContent = 'Sao chép'; }, 1300);
+      return;
+    }
+    const head = e.target.closest('.card-head');
+    if (head) {
+      const card = head.closest('.card');
+      card.classList.toggle('open');
+      const exEl = card.closest('.exchange');
+      if (exEl) {
+        const ex = (currentChat() || { exchanges: [] }).exchanges[+exEl.dataset.ex];
+        const st = ex && ex.steps && ex.steps[+card.dataset.si];
+        if (st) st.open = card.classList.contains('open');
+      }
+      return;
+    }
+    const viewBtn = e.target.closest('[data-act="view-changes"]');
+    if (viewBtn) { showChangesTab(); }
+  };
+
+  /* Bang ben phai */
+  $('#panel-body').onclick = async (e) => {
+    const dirBtn = e.target.closest('[data-dir]');
+    if (dirBtn) {
+      const p = dirBtn.dataset.dir;
+      if (treeExpanded.has(p)) treeExpanded.delete(p); else treeExpanded.add(p);
+      treeSeq++;
+      renderTreePreserveScroll();
+      return;
+    }
+    const fileBtn = e.target.closest('[data-file]');
+    if (fileBtn) { openPreview(fileBtn.dataset.file); return; }
+    const back = e.target.closest('[data-act="back-preview"]');
+    if (back) { previewPath = null; renderPanel(); return; }
+    const copyP = e.target.closest('[data-act="copy-preview"]');
+    if (copyP) {
+      const ok = await copyText(previewContent);
+      toast(ok ? 'Đã sao chép nội dung tệp' : 'Không sao chép được');
+    }
+  };
+
+  /* O nhap */
+  const input = $('#input');
+  input.addEventListener('input', () => { autoGrow(); updateComposer(); });
+  input.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter' && !e.shiftKey && !e.isComposing) {
+      if ($('#model-menu') && !$('#model-menu').classList.contains('hidden')) return;
+      e.preventDefault();
+      onSend();
+    }
+  });
+  $('#btn-send').onclick = onSend;
+
+  /* Menu model */
+  $('#btn-model').onclick = (e) => { e.stopPropagation(); toggleModelMenu(); };
+  $('#model-refresh').onclick = async () => {
+    models = [];
+    await refreshModels(true, false);
+    renderModelMenu();
+  };
+  $('#model-list').onclick = (e) => {
+    const item = e.target.closest('.popup-item');
+    if (item) selectModel(item.dataset.model);
+  };
+
+  /* Xac nhan lenh */
+  $('#confirm-allow').onclick = () => { hideConfirm(); invoke('answer_confirm', { ok: true }); };
+  $('#confirm-deny').onclick = () => { hideConfirm(); invoke('answer_confirm', { ok: false }); };
+
+  /* Cai dat */
+  $('#settings-close').onclick = closeSettings;
+  $('#settings-cancel').onclick = closeSettings;
+  $('#settings-save').onclick = saveSettings;
+  $('#set-key-toggle').onclick = () => {
+    const k = $('#set-key');
+    const show = k.type === 'password';
+    k.type = show ? 'text' : 'password';
+    $('#set-key-toggle').textContent = show ? 'Ẩn' : 'Hiện';
+  };
+  $('#set-fetch').onclick = fetchModelsInSettings;
+  $('#settings-overlay').onclick = (e) => { if (e.target === $('#settings-overlay')) closeSettings(); };
+  ['set-base', 'set-key', 'set-model'].forEach((id) => {
+    $('#' + id).addEventListener('keydown', (e) => { if (e.key === 'Enter') saveSettings(); });
+  });
+
+  /* Tu chay lenh */
+  const auto = $('#auto-run');
+  auto.checked = localStorage.getItem(LS_RUN) === '1';
+  auto.onchange = () => { localStorage.setItem(LS_RUN, auto.checked ? '1' : '0'); };
+
+  /* Phim tat */
+  document.addEventListener('keydown', (e) => {
+    const ctrl = e.ctrlKey || e.metaKey;
+    if (ctrl && e.key.toLowerCase() === 'n') { e.preventDefault(); newChat(); }
+    else if (ctrl && e.key.toLowerCase() === 'b') { e.preventDefault(); $('#btn-toggle-sb').click(); }
+    else if (ctrl && e.shiftKey && e.key.toLowerCase() === 'e') { e.preventDefault(); $('#btn-toggle-panel').click(); }
+    else if (ctrl && e.key === ',') { e.preventDefault(); openSettings(); }
+    else if (ctrl && e.key.toLowerCase() === 'f') { e.preventDefault(); if (!ui.sidebar) $('#btn-toggle-sb').click(); $('#chat-search').focus(); $('#chat-search').select(); }
+    else if (e.key === 'Escape') {
+      if (!$('#settings-overlay').classList.contains('hidden')) closeSettings();
+      if (!$('#model-menu').classList.contains('hidden')) toggleModelMenu(false);
+      $('#ctx-menu').classList.add('hidden');
+    }
+  });
+}
+
+let treeScrollMem = 0;
+async function renderTreePreserveScroll() {
+  treeScrollMem = $('#panel-body').scrollTop;
+  const seq = ++treeSeq;
+  const body = $('#panel-body');
+  const build = async (path) => {
+    const entries = await loadDir(path);
+    let html = '';
+    for (const e of entries) {
+      if (e.is_dir) {
+        const open = treeExpanded.has(e.path);
+        html += '<button class="tree-row' + (open ? ' open' : '') + '" type="button" data-dir="' + esc(e.path) + '">' +
+          '<span class="tw">' + SVG.chev + '</span>' +
+          '<span class="fi folder-ic">' + SVG.folder + '</span>' +
+          '<span class="fname">' + esc(e.name) + '</span></button>';
+        if (open) html += '<div class="tree-children">' + (await build(e.path)) + '</div>';
+      } else {
+        const fi = fileIcon(e.name);
+        html += '<button class="tree-row" type="button" data-file="' + esc(e.path) + '" title="' + esc(e.path) + '">' +
+          '<span class="tw"></span>' +
+          '<span class="fi ' + fi.cls + '">' + fi.svg + '</span>' +
+          '<span class="fname">' + esc(e.name) + '</span>' +
+          '<span class="fsize">' + fmtSize(e.size || 0) + '</span></button>';
+      }
+    }
+    return html || '<div class="tree-empty">(trống)</div>';
+  };
+  const html = await build('');
+  if (seq !== treeSeq || previewPath || ui.tab !== 'files') return;
+  body.innerHTML = html;
+  body.scrollTop = treeScrollMem;
+}
+
+/* ------------------------------------------------------------------ */
+/* Khoi dong                                                           */
+/* ------------------------------------------------------------------ */
+async function boot() {
+  loadChats();
+  loadUi();
+  try {
+    settings = await invoke('get_settings');
+  } catch (e) {
+    toast('Không đọc được cấu hình: ' + e);
+  }
+  $('#tb-version').textContent = 'v' + (settings.version || '');
+  $('#sb-version').textContent = 'v' + (settings.version || '');
+  bindUi();
+  await listen('dyllo-event', (e) => handleEvent(e.payload));
+  renderAll();
+  autoGrow();
+  if (!settings.api_key || !settings.model) setTimeout(openSettings, 450);
+  $('#input').focus();
+}
+
+boot();

@@ -1,155 +1,120 @@
 # Dyllo Agent
 
-Dyllo Agent là một AI agent chạy ngay trên máy tính của bạn. Nó dùng API Key từ meoai.top (hoặc bất kỳ API nào tương thích chuẩn OpenAI).
+Dyllo Agent là một AI agent chạy trên máy tính của bạn. Đây là app desktop riêng (Rust + WebView2), có bộ cài setup và giao diện tối kiểu Freebuff. App dùng API Key từ meoai.top hoặc bất kỳ API nào tương thích chuẩn OpenAI.
 
 Dyllo Agent có thể:
 
 - Xem danh sách thư mục, đọc tệp
 - Tạo tệp mới, ghi đè tệp
 - Sửa một đoạn nhỏ trong tệp
-- Chạy lệnh shell (mặc định sẽ hỏi bạn trước)
+- Chạy lệnh shell (mặc định hỏi bạn trước)
+- Hiển thị thay đổi tệp, xem trước nội dung tệp, lưu lịch sử trò chuyện
 
-Dyllo Agent chỉ dùng thư viện chuẩn của Python, không cần cài thêm gói nào.
+## Tải và cài đặt
 
-## Yêu cầu
+1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
+2. Tải tệp **Dyllo Agent_1.3.0_x64-setup.exe**.
+3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
+4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
+5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
+   - **Base URL**: mặc định `https://meoai.top/api/v1`.
+   - **API Key**: lấy trong mục API Keys của dashboard meoai.top.
+   - **Model**: bấm **Lấy danh sách model** rồi chọn một model.
+6. Bấm **Lưu**.
 
-- Python 3.10 trở lên (máy Windows đã cài Python 3.12 thì dùng được ngay)
+Gỡ app: **Settings → Apps → Dyllo Agent → Uninstall**, hoặc chạy lại tệp setup và chọn gỡ.
 
-## Cài đặt
+App cần WebView2. Windows 11 đã có sẵn. Windows 10 thường cũng có; nếu thiếu, bộ cài sẽ tự tải WebView2.
 
-1. Tải thư mục này về máy.
-2. Mở terminal trong thư mục Dyllo-Agent.
-3. Chạy:
-
-```bat
-python dyllo.py setup
-```
-
-Bạn sẽ nhập:
-
-- **API Key**: lấy trong mục API Keys của dashboard meoai.top. Key hiện trên màn hình khi dán, nên hãy nhìn màn hình khi nhập.
-- **Base URL**: mặc định `https://meoai.top/api/v1`. Nếu dashboard ghi địa chỉ khác thì nhập theo đó.
-- **Model**: chọn một model trong danh sách Dyllo Agent in ra. Nhập số thứ tự hoặc tên model.
-
-Lệnh setup lưu key vào tệp `config.json`. Tệp này đã có trong `.gitignore`, nên không bị đưa lên GitHub. **Không sửa `.gitignore` để bỏ dòng này, và không chia sẻ `config.json`.**
-
-Bạn cũng có thể cấu hình bằng biến môi trường thay vì `config.json`:
-
-- `DYLLO_API_KEY`
-- `DYLLO_BASE_URL`
-- `DYLLO_MODEL`
-
-## Dùng giao diện cửa sổ (app)
-
-Nhấp đúp tệp `Dyllo-Agent.cmd` trong thư mục Dyllo-Agent, hoặc nhấp đúp biểu tượng **Dyllo Agent** trên Desktop. App có giao diện tối kiểu Freebuff: thanh bên, khung chat ở giữa và bảng tệp bên phải.
+## Dùng app
 
 **Thanh bên**
 
-- **＋ Cuộc trò chuyện mới**: mở cuộc trò chuyện trống (phím tắt `Ctrl+N`).
-- **▸ Mở thư mục làm việc…**: chọn thư mục Dyllo Agent được phép đọc và ghi.
-- **Tìm cuộc trò chuyện**: gõ để lọc danh sách bên dưới (phím tắt `Ctrl+F`).
+- **＋ Cuộc trò chuyện mới**: mở cuộc trò chuyện trống (`Ctrl+N`).
+- **Thư mục làm việc**: bấm để chọn thư mục Dyllo Agent được phép đọc và ghi.
+- **Tìm cuộc trò chuyện**: gõ để lọc danh sách (`Ctrl+F`).
 - Danh sách cuộc trò chuyện nhóm theo thư mục. Bấm để mở lại. Bấm chuột phải để **Đổi tên** hoặc **Xoá**.
-- **⚙ Cài đặt**: mở cửa sổ nhập Base URL, API Key, model.
+- Thẻ **TOKEN ĐÃ DÙNG** hiện số token của cuộc trò chuyện đang mở.
+- **⚙ Cài đặt**: mở cửa sổ nhập Base URL, API Key, model (`Ctrl+,`).
 
 **Thanh trên**
 
 - Nút **☰**: ẩn hoặc hiện thanh bên (`Ctrl+B`).
 - Nút tên thư mục: đổi thư mục làm việc.
 - Tên cuộc trò chuyện đang mở.
-- Nút **▤ Tệp**: ẩn hoặc hiện bảng bên phải (`Ctrl+Shift+E`). Nút **⚙** mở cài đặt (`Ctrl+,`).
+- Nút **Tệp**: ẩn hoặc hiện bảng bên phải (`Ctrl+Shift+E`).
 
 **Khung chat**
 
 - Nhập việc cần làm vào ô dưới cùng rồi nhấn **Enter**. `Shift+Enter` để xuống dòng.
-- Trong ô nhập có nút chọn **model** nhanh (bấm để đổi model) và ô **Tự chạy lệnh**. Nếu bật ô này, Dyllo Agent chạy lệnh shell mà không hỏi. Mặc định là hỏi trước.
+- Nút chọn **model** trong ô nhập: bấm để đổi model nhanh.
+- Ô **Tự chạy lệnh**: nếu bật, Dyllo Agent chạy lệnh shell mà không hỏi. Mặc định là hỏi trước: app hiện hộp thoại **Dyllo Agent hỏi** để bạn **Cho phép chạy** hoặc **Từ chối**.
 - Khi Dyllo Agent làm việc, nút gửi thành nút **■** để dừng giữa chừng.
-- Mỗi bước công cụ hiện thành thẻ có biểu tượng (Xem thư mục, Đọc tệp, Ghi tệp, Sửa tệp, Chạy lệnh). Bấm vào thẻ để xem tham số và kết quả.
+- Mỗi bước công cụ hiện thành thẻ (Xem thư mục, Đọc tệp, Ghi tệp, Sửa tệp, Chạy lệnh). Bấm để xem tham số và kết quả.
 - Thẻ **Suy nghĩ của Dyllo Agent** hiện phần suy nghĩ của model (thu gọn sẵn). Bấm để mở.
-- Câu trả lời có tên **Dyllo Agent**, chữ markdown, khối mã tô màu và nút **Sao chép**.
-- Cuối câu trả lời có thời gian chạy và nút **Xem thay đổi →** mở bảng thay đổi bên phải.
+- Câu trả lời hiện chữ markdown, bảng, khối mã tô màu và nút **Sao chép**.
+- Cuối câu trả lời có thời gian chạy và nút **Xem thay đổi →**.
 - Màn hình chào có ô giới thiệu và 6 gợi ý việc mẫu. Bấm để gửi ngay.
 
 **Bảng bên phải**
 
 - Tab **TỆP**: cây tệp của thư mục làm việc. Bấm mũi tên để mở thư mục con, bấm tên tệp để xem trước nội dung. Có nút **↻** để tải lại và nút **✕** để đóng bảng.
 - Tab **THAY ĐỔI**: danh sách tệp Dyllo Agent đã ghi hoặc sửa trong cuộc trò chuyện, kèm số dòng thêm (+), bớt (−). Bấm vào tệp để xem nội dung hiện tại.
-- Màn xem trước có nút **‹ Quay lại** và **Sao chép** nội dung tệp.
+- Màn xem trước có nút **‹** để quay lại và nút **Sao chép** nội dung tệp.
 
 **Lịch sử trò chuyện**
 
-App tự lưu mỗi cuộc trò chuyện vào thư mục `chats/` (tệp JSON). Thư mục này đã có trong `.gitignore`, nên không bị đưa lên GitHub. Lịch sử vẫn còn khi mở lại app. Xoá một cuộc trò chuyện bằng chuột phải trong thanh bên, hoặc xoá tệp trong `chats/`.
+App tự lưu lịch sử trong dữ liệu của app trên máy (WebView2). Lịch sử vẫn còn khi mở lại app. Xoá một cuộc trò chuyện bằng chuột phải trong thanh bên.
 
-**Cài đặt**
+## Cấu hình và bảo mật
 
-- **Base URL**: mặc định `https://meoai.top/api/v1`.
-- **API Key**: nút **Hiện/Ẩn** để xem hoặc che key.
-- **Model**: chọn trong danh sách, hoặc bấm **Lấy danh sách model** để tải lại.
-- Bấm **Lưu** để ghi vào `config.json`.
-
-## Cách dùng dòng lệnh
-
-Chạy một nhiệm vụ rồi thoát:
-
-```bat
-python dyllo.py "tạo tệp hello.py in ra hello"
-```
-
-Chế độ trò chuyện (giữ ngữ cảnh cho nhiều câu hỏi):
-
-```bat
-python dyllo.py
-```
-
-Một số tùy chọn:
-
-| Lệnh | Ý nghĩa |
-| --- | --- |
-| `python dyllo.py setup` | Nhập API Key, Base URL, model |
-| `python dyllo.py models` | Xem danh sách model của tài khoản |
-| `-C duong_dan` | Đặt thư mục làm việc (mặc định là thư mục hiện tại) |
-| `-y` | Không hỏi trước khi chạy lệnh shell |
-| `-m ten_model` | Đổi model cho lần chạy này |
-| `--max-steps N` | Số bước tối đa cho một nhiệm vụ (mặc định 40) |
-| `--show-reasoning` | In phần suy nghĩ của model nếu có |
-
-Trong chế độ trò chuyện có các lệnh:
-
-- `/help`: xem trợ giúp
-- `/clear`: xoá lịch sử trò chuyện
-- `/model [tên]`: xem hoặc đổi model
-- `/yes`: bật/tắt tự chạy lệnh shell không hỏi
-- `/exit`: thoát
-
-Trên Windows, bạn có thể dùng `dyllo.cmd` thay cho `python dyllo.py`, ví dụ:
-
-```bat
-dyllo "liệt kê các tệp trong thư mục này"
-```
-
-## Lưu ý an toàn
-
+- Cấu hình nằm ở `%APPDATA%\Dyllo Agent\config.json` trên máy bạn. Key không bị đưa lên GitHub.
+- Có thể cấu hình bằng biến môi trường thay vì tệp: `DYLLO_API_KEY`, `DYLLO_BASE_URL`, `DYLLO_MODEL`.
 - Dyllo Agent chỉ đọc và ghi tệp bên trong thư mục làm việc. Đường dẫn ra ngoài sẽ bị từ chối.
-- Lệnh shell luôn hỏi bạn trước rồi mới chạy. Chỉ dùng `-y` khi bạn tin tưởng nhiệm vụ.
+- Lệnh shell luôn hỏi trước, trừ khi bạn bật **Tự chạy lệnh**.
 - Agent có thể sửa hoặc ghi đè tệp. Nên commit hoặc sao lưu trước khi giao việc lớn.
-- Dyllo Agent không gửi gì đi đâu ngoài API của bạn. Key chỉ nằm trong `config.json` trên máy.
+- App chỉ gửi dữ liệu tới API bạn đã cấu hình. Không gửi đi nơi nào khác.
+
+## Tự build từ mã nguồn
+
+Cần:
+
+- Windows 10/11 x64, WebView2 (có sẵn trên Windows 11)
+- Rust (bản `x86_64-pc-windows-msvc`) và Visual Studio Build Tools 2022
+- Tauri CLI 2: `cargo install tauri-cli --version "^2"`
+
+Build:
+
+```bash
+cd app
+cargo tauri build
+```
+
+Kết quả:
+
+- `app/src-tauri/target/release/dyllo-agent.exe`: tệp chạy chính
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.3.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 
 ```text
 Dyllo-Agent/
-├─ dyllo.py            lõi agent và dòng lệnh
-├─ dyllo_app.py        điểm mở app cửa sổ
-├─ dyllo_gui.py        giao diện chính (thanh bên, chat, cài đặt)
-├─ dyllo_theme.py      màu sắc, phông chữ, hàm dùng chung
-├─ dyllo_widgets.py    vùng cuộn, nút bo góc, hiển thị markdown
-├─ dyllo_cards.py      thẻ công cụ, thẻ suy nghĩ, hộp thoại
-├─ dyllo_panel.py      bảng bên phải: cây tệp, thay đổi, xem trước tệp
-├─ dyllo.cmd           chạy dòng lệnh nhanh cho Windows
-├─ Dyllo-Agent.cmd     mở app cửa sổ
-├─ chats/              lịch sử trò chuyện (tự tạo, đã bị git bỏ qua)
-├─ config.example.json mẫu cấu hình
-├─ config.json         cấu hình thật (tự tạo khi setup, đã bị git bỏ qua)
+├─ app/
+│  ├─ ui/                    giao diện (HTML, CSS, JS, không cần mạng)
+│  │  ├─ index.html
+│  │  ├─ styles.css
+│  │  ├─ app.js              logic giao diện
+│  │  └─ markdown.js         hiển thị markdown và tô màu mã
+│  └─ src-tauri/             lõi app (Rust)
+│     ├─ src/lib.rs          agent, công cụ, gọi API
+│     ├─ src/main.rs         mở cửa sổ app
+│     ├─ tauri.conf.json     cấu hình app và bộ cài
+│     ├─ capabilities/       quyền cửa sổ
+│     ├─ icons/              biểu tượng app
+│     ├─ Cargo.toml
+│     └─ build.rs
 ├─ .gitignore
+├─ LICENSE
 └─ README.md
 ```
 
