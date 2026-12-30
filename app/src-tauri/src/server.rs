@@ -358,6 +358,17 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
     let path = req.path.as_str();
     // Trang chia se cong khai, chi xem: /s/<id> (khong can token, co han dung / thu hoi).
     if req.method == "GET" {
+        // Trang web tinh da dang bang publish_site: /site/<id>/... (khong can token).
+        if let Some(rest) = path.strip_prefix("/site/") {
+            match crate::sites::serve(rest) {
+                Some((code, ctype, bytes)) => respond(stream, code, ctype, &bytes),
+                None => {
+                    let body = "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Không có trang</title></head><body style=\"font-family:Segoe UI,system-ui,sans-serif;background:#0a0f1c;color:#e6edf8;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0\"><div style=\"max-width:460px;padding:28px;text-align:center\"><h1 style=\"font-size:22px\">Trang không tồn tại</h1><p style=\"color:#9fb0cf\">Thư mục chưa được đăng hoặc đã thu hồi.</p></div></body></html>";
+                    respond(stream, 404, "text/html; charset=utf-8", body.as_bytes());
+                }
+            }
+            return;
+        }
         if let Some(id) = path.strip_prefix("/s/") {
             let id = id.trim_end_matches('/');
             match crate::shares::public_html(id) {

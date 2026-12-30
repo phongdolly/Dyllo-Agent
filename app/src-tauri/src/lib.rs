@@ -24,10 +24,13 @@ mod net;
 mod oauth;
 mod pc;
 mod server;
+mod services;
 mod shares;
+mod sites;
 mod templates;
+mod uia;
 
-const VERSION: &str = "1.20.0";
+const VERSION: &str = "1.21.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -2239,7 +2242,133 @@ fn extra_tools() -> Vec<Value> {
     ];
     v.extend(app_tools());
     v.extend(media_tools());
+    v.extend(v21_tools());
     v
+}
+
+// Cong cu 1.21: dieu khien may qua cay nut/ô nhập (UI Automation), quyen quan tri, dich vu ben thu ba,
+// dang web nhanh, dong bo ky nang, am thanh, dung video.
+fn v21_tools() -> Vec<Value> {
+    vec![
+        json!({"type":"function","function":{
+            "name":"ui_windows",
+            "description":"List open top-level Windows windows with title, process id and size. Read-only. Use a title word with ui_tree/ui_activate.",
+            "parameters":{"type":"object","properties":{},"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"ui_tree",
+            "description":"Read the accessibility tree (buttons, edits, checkboxes, tabs, lists, menus) of a Windows window: element index, type, name, id, bounds, actions, value. Works without screenshots and can target hidden/background windows. Without window it reads the foreground window. Use filter to keep only matching lines, then ui_click(index) or ui_set_text(index, text). Read-only.",
+            "parameters":{"type":"object","properties":{
+                "window":{"type":"string","description":"Part of the window title (for example Notepad). Empty = foreground window."},
+                "filter":{"type":"string","description":"Only show elements whose type/name/id/value contains this text (case-insensitive)."},
+                "max":{"type":"integer","description":"Max lines, 10 to 120. Default 60."}
+            },"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"ui_activate",
+            "description":"Bring a window to the foreground by part of its title.",
+            "parameters":{"type":"object","properties":{
+                "title":{"type":"string","description":"Part of the window title."}
+            },"required":["title"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"ui_click",
+            "description":"Click an element from the last ui_tree by its index. Uses the element's own action (Invoke/Toggle/Select/Expand) first, then falls back to a real mouse click at its center. The user must confirm first. Call ui_tree again after the action.",
+            "parameters":{"type":"object","properties":{
+                "index":{"type":"integer","description":"Element index from ui_tree."}
+            },"required":["index"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"ui_set_text",
+            "description":"Set the text of an edit box from the last ui_tree by its index, without keyboard focus or typing (works for Vietnamese text). The user must confirm first. Call ui_tree again to verify.",
+            "parameters":{"type":"object","properties":{
+                "index":{"type":"integer","description":"Element index from ui_tree."},
+                "text":{"type":"string","description":"New text content."}
+            },"required":["index","text"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"run_as_admin",
+            "description":"Run a PowerShell command with administrator rights. Windows shows a UAC prompt; the user must approve it. The user must confirm in Dyllo first. Returns exit code, output and errors. Use only when a task really needs admin rights (installing services, changing system settings).",
+            "parameters":{"type":"object","properties":{
+                "command":{"type":"string","description":"PowerShell command or multi-line script to run elevated."},
+                "timeout_seconds":{"type":"integer","description":"Max wait in seconds, 5 to 600. Default 120."}
+            },"required":["command"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"find_service",
+            "description":"Find third-party services (databases, hosting, payments, email, auth, storage) for a project need. Returns matching services with what they do, free tier notes and sign-up links. Dyllo cannot create accounts for the user; after choosing, call service_guide(name) and help the user sign up in the browser, then add the keys to the project .env file.",
+            "parameters":{"type":"object","properties":{
+                "query":{"type":"string","description":"What you need, for example 'database', 'hosting', 'payments', 'email'. Empty lists all."}
+            },"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"service_guide",
+            "description":"Step-by-step sign-up guide for one service: sign-up URL, steps, and environment variable names to put in .env (never commit .env). Use browser_open to open the sign-up page for the user.",
+            "parameters":{"type":"object","properties":{
+                "name":{"type":"string","description":"Service name from find_service, for example Supabase, Neon, Vercel, Stripe, Resend."}
+            },"required":["name"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"publish_site",
+            "description":"Publish a static web folder (must contain index.html) instantly through the built-in web server, without GitHub. Returns a public link when Remote access (free tunnel) is on, otherwise a localhost link. Files are served live from the folder, so edits show after refresh. Also keeps the folder in the shared sites list.",
+            "parameters":{"type":"object","properties":{
+                "folder":{"type":"string","description":"Folder relative to the working directory. Default '.'."},
+                "title":{"type":"string","description":"Optional display title."}
+            },"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"list_sites",
+            "description":"List static sites published with publish_site with their links and folders. Read-only.",
+            "parameters":{"type":"object","properties":{},"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"unpublish_site",
+            "description":"Stop serving a published site by id (the project files stay untouched). Its link stops working.",
+            "parameters":{"type":"object","properties":{
+                "id":{"type":"string","description":"Site id from list_sites or publish_site."}
+            },"required":["id"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"sync_skills",
+            "description":"Sync global skills across machines through a private GitHub Gist of the logged-in GitHub account (gh). action 'push' uploads all global skills; action 'pull' downloads them on another machine. Project skills in .dyllo/skills are not included.",
+            "parameters":{"type":"object","properties":{
+                "action":{"type":"string","enum":["push","pull"],"description":"push = upload local skills; pull = download skills from GitHub."}
+            },"required":["action"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"create_sound",
+            "description":"Create a sound effect WAV file in the working directory using code on this PC (no internet, not AI). Kinds: chime, notify, success, error, click, pop, coin, alarm, whoosh. Use text_to_speech for voice and create_music for background music.",
+            "parameters":{"type":"object","properties":{
+                "path":{"type":"string","description":"Output .wav path relative to the working directory."},
+                "kind":{"type":"string","enum":["chime","notify","success","error","click","pop","coin","alarm","whoosh"],"description":"Sound type. Default notify."},
+                "seconds":{"type":"number","description":"Length in seconds, 0.2 to 10. Default 1."}
+            },"required":["path"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"create_music",
+            "description":"Create a simple background music loop WAV file with code on this PC (synthesized chords and melody, not AI). Moods: happy, calm, epic, lofi. Good as background for videos or games.",
+            "parameters":{"type":"object","properties":{
+                "path":{"type":"string","description":"Output .wav path relative to the working directory."},
+                "mood":{"type":"string","enum":["happy","calm","epic","lofi"],"description":"Music mood. Default happy."},
+                "seconds":{"type":"number","description":"Length in seconds, 3 to 30. Default 8."}
+            },"required":["path"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"edit_video",
+            "description":"Edit an existing video with ffmpeg and save a new MP4: trim (start, duration), resize (scale_width), change speed 0.5-2.0, mute, replace/add an audio track (audio, for example a text_to_speech .wav voiceover), and burn subtitles (subtitles, .srt file). Output must differ from input. Needs ffmpeg on the PC.",
+            "parameters":{"type":"object","properties":{
+                "input":{"type":"string","description":"Source video path relative to the working directory."},
+                "output":{"type":"string","description":"Output .mp4 path relative to the working directory, different from input."},
+                "start":{"type":"number","description":"Start time in seconds. Default 0."},
+                "duration":{"type":"number","description":"Length in seconds. Omit to keep until the end."},
+                "scale_width":{"type":"integer","description":"New width in pixels (height keeps aspect), 160 to 1920."},
+                "speed":{"type":"number","description":"Speed factor 0.5 to 2.0. Default 1."},
+                "mute":{"type":"boolean","description":"Remove all audio. Default false."},
+                "audio":{"type":"string","description":"Optional audio file path (.wav/.mp3) to use as the new soundtrack (voiceover)."},
+                "subtitles":{"type":"string","description":"Optional .srt subtitle file path to burn into the video."}
+            },"required":["input","output"]}
+        }}),
+    ]
 }
 
 // Cong cu ung dung: GitHub API, Notion, Slack, Gmail.
@@ -2831,7 +2960,7 @@ fn system_prompt(root: &Path) -> String {
         root.display(),
         skills
     );
-    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n");
+    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n- Windows apps without screenshots: use ui_windows to find a window, ui_tree to read its buttons and edit boxes (with indexes), then ui_click(index) / ui_set_text(index, text) / ui_activate(title). The user must confirm ui_click and ui_set_text; call ui_tree again after each action to check the result. Use ui_* before falling back to pixel coordinates pc_*.\n- Admin rights: run_as_admin(command) runs PowerShell elevated after user confirmation; Windows shows a UAC prompt that the user must approve. Use it only when the task really needs admin rights.\n- Third-party services: call find_service(query) and service_guide(name) to pick and guide the user through sign-up (open the page with browser_open), then add keys to .env. Dyllo cannot create service accounts for the user.\n- Quick public web link: publish_site(folder) serves a static folder through the built-in server/tunnel; list_sites, unpublish_site(id).\n- Sync global skills across machines with sync_skills(action: push|pull) using a private GitHub Gist.\n- Sounds: create_sound(path, kind, seconds) for sound effects, create_music(path, mood, seconds) for simple background music; edit_video(input, output, start, duration, scale_width, speed, mute, audio, subtitles) to trim, resize, change speed, add voiceover or burn .srt subtitles.\n");
     if let Some((rel, text)) = project_instructions(root) {
         p.push_str(&format!("\n\nProject instructions from {rel} (follow these for this project):\n{text}\n"));
     }
@@ -5635,8 +5764,30 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         "gmail_read" => oauth::tool_gmail_read(args),
         "gmail_send" => oauth::tool_gmail_send(args),
         "text_to_speech" => media::tool_tts(app, root, args),
+        "create_sound" => media::tool_create_sound(app, root, args),
+        "create_music" => media::tool_create_music(app, root, args),
         "edit_image" => media::tool_edit_image(app, root, args),
         "create_video" => media::tool_create_video(app, root, args),
+        "edit_video" => media::tool_edit_video(app, root, args),
+        "ui_windows" => uia::windows(),
+        "ui_tree" => uia::tree(args),
+        "ui_click" => uia::click(args),
+        "ui_set_text" => uia::set_text(args),
+        "ui_activate" => uia::activate(args),
+        "run_as_admin" => uia::run_as_admin(
+            &s("command"),
+            args.get("timeout_seconds").and_then(|v| v.as_u64()).unwrap_or(120),
+        ),
+        "find_service" => services::find(args),
+        "service_guide" => services::guide(args),
+        "publish_site" => sites::publish(root, args),
+        "list_sites" => sites::list(),
+        "unpublish_site" => sites::revoke(&s("id")),
+        "sync_skills" => match s("action").trim().to_lowercase().as_str() {
+            "push" => github::skills_push(),
+            "pull" => github::skills_pull(),
+            _ => "LỖI: action phải là push hoặc pull.".into(),
+        },
         _ if mcp::is_mcp_tool(name) => mcp::call_tool(name, args),
         _ => format!("LỖI: không có công cụ tên {name}"),
     }
@@ -5691,12 +5842,21 @@ fn filter_subagent_tools(role: &str, all: Value) -> Value {
             }
             // Agent con khong duoc dieu khien may tinh, dang GitHub Pages, ghi len ung dung ngoai hay tao link chia se.
             if n.starts_with("pc_")
+                || n.starts_with("ui_")
                 || n.starts_with("notion_")
                 || n.starts_with("slack_")
                 || n.starts_with("gmail_")
                 || matches!(
                     n,
-                    "github_api"
+                    "run_as_admin"
+                        | "publish_site"
+                        | "list_sites"
+                        | "unpublish_site"
+                        | "sync_skills"
+                        | "edit_video"
+                        | "create_sound"
+                        | "create_music"
+                        | "github_api"
                         | "publish_github_pages"
                         | "share_page"
                         | "update_share"
@@ -5985,7 +6145,7 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
                 }
             }
         }
-        "edit_image" | "create_video" => {
+        "edit_image" | "create_video" | "edit_video" => {
             let p = targs.get("output").and_then(|v| v.as_str()).unwrap_or("");
             if !p.trim().is_empty() {
                 if let Ok(full) = resolve_for_write(root, p) {
@@ -5996,7 +6156,7 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
                 }
             }
         }
-        "text_to_speech" => {
+        "text_to_speech" | "create_sound" | "create_music" => {
             let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
             if !p.is_empty() {
                 if let Ok(full) = resolve_for_write(root, p) {
@@ -6378,12 +6538,14 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             }
             let is_delete = p.name == "delete_path";
             let is_shell = p.name == "run_command" || p.name == "start_background_command";
-            let is_pc = p.name.starts_with("pc_") && p.name != "pc_screenshot";
+            let is_ui = matches!(p.name.as_str(), "ui_click" | "ui_set_text");
+            let is_pc = (p.name.starts_with("pc_") && p.name != "pc_screenshot") || is_ui;
+            let is_admin = p.name == "run_as_admin";
             let is_pages = p.name == "publish_github_pages";
             let is_gh = p.name == "github_api"
                 && p.targs.get("method").and_then(|v| v.as_str()).unwrap_or("GET").trim().to_uppercase() != "GET";
             let is_app_write = matches!(p.name.as_str(), "notion_create_page" | "slack_post_message" | "gmail_send");
-            if !is_delete && !is_shell && !is_pc && !is_pages && !is_gh && !is_app_write {
+            if !is_delete && !is_shell && !is_pc && !is_pages && !is_gh && !is_app_write && !is_admin {
                 continue;
             }
             if ctx.stop.load(Ordering::SeqCst) {
@@ -6395,7 +6557,9 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                     p.targs.get("path").and_then(|v| v.as_str()).unwrap_or("")
                 )
             } else if is_pc {
-                pc::describe_action(&p.name, &p.targs)
+                if is_ui { uia::describe_action(&p.name, &p.targs) } else { pc::describe_action(&p.name, &p.targs) }
+            } else if is_admin {
+                uia::describe_action(&p.name, &p.targs)
             } else if is_pages {
                 github::describe_action(&p.targs)
             } else if is_gh {
@@ -6422,7 +6586,9 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                     }
                 }
             } else if is_pc {
-                reason = Some("điều khiển chuột và bàn phím trên màn hình máy tính của bạn".to_string());
+                reason = Some(if is_ui { "bấm nút / nhập chữ vào ứng dụng trên máy tính của bạn".to_string() } else { "điều khiển chuột và bàn phím trên màn hình máy tính của bạn".to_string() });
+            } else if is_admin {
+                reason = Some("chạy lệnh với quyền quản trị (Windows sẽ hỏi UAC)".to_string());
             } else if is_pages {
                 // Kiem tra truoc de khong hoi xac nhan khi thu muc khong the dang.
                 let folder = p.targs.get("folder").and_then(|v| v.as_str()).unwrap_or("").trim();
@@ -6471,9 +6637,9 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                     "Người dùng đã từ chối đăng trang lên GitHub Pages. Không được tự đẩy lên; hãy hỏi người dùng."
                         .to_string(),
                 );
-            } else if is_gh || is_app_write {
+            } else if is_gh || is_app_write || is_admin {
                 p.parse_err = Some(
-                    "Người dùng đã từ chối thao tác ghi/gửi này. Không được làm lại khi chưa hỏi người dùng."
+                    "Người dùng đã từ chối thao tác ghi/gửi/quyền quản trị này. Không được làm lại khi chưa hỏi người dùng."
                         .to_string(),
                 );
             } else {
@@ -7089,6 +7255,15 @@ fn delete_skill(state: State<'_, AppState>, name: String, source: Option<String>
     Ok(())
 }
 
+#[tauri::command]
+fn skills_sync(mode: String) -> String {
+    match mode.trim().to_lowercase().as_str() {
+        "push" => github::skills_push(),
+        "pull" => github::skills_pull(),
+        _ => "LỖI: mode phải là push hoặc pull.".into(),
+    }
+}
+
 fn rule_json(r: &Rule, source: &str) -> Value {
     json!({
         "name": r.name,
@@ -7680,6 +7855,7 @@ pub fn run() {
             oauth_save,
             oauth_connect,
             oauth_disconnect,
+            skills_sync,
             tts_voices,
             tts_speak,
             read_image_file,

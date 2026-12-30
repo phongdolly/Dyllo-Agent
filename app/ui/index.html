@@ -384,7 +384,12 @@
           <button class="btn ghost sm hidden" id="skill-cancel" type="button">Huỷ sửa</button>
         </div>
       </div>
-      <small>Kỹ năng đang bật được đưa vào danh sách cho Dyllo Agent; agent gọi <b>use_skill</b> khi cần. Kỹ năng "Mọi dự án" lưu ở thư mục cấu hình; "Chỉ dự án này" lưu ở <b>.dyllo/skills</b> trong dự án.</small>
+      <div class="web-actions" style="margin-top:8px">
+        <button class="btn ghost sm" id="skill-push" type="button">Đẩy lên GitHub</button>
+        <button class="btn ghost sm" id="skill-pull" type="button">Kéo về máy</button>
+      </div>
+      <small id="skill-sync-msg"></small>
+      <small>Kỹ năng đang bật được đưa vào danh sách cho Dyllo Agent; agent gọi <b>use_skill</b> khi cần. Kỹ năng "Mọi dự án" lưu ở thư mục cấu hình; "Chỉ dự án này" lưu ở <b>.dyllo/skills</b> trong dự án. <b>Đẩy lên GitHub</b> lưu các kỹ năng "Mọi dự án" vào GitHub Gist bí mật của tài khoản đã đăng nhập; sang máy khác bấm <b>Kéo về máy</b> để nhận.</small>
     </div>
     <div class="web-box">
       <div class="web-title">LUẬT TỰ ĐỘNG (RULES)</div>

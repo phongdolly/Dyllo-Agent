@@ -324,6 +324,143 @@ pub fn describe_action(args: &Value) -> String {
 }
 
 // ---------------------------------------------------------------------------
+// Dong bo ky nang qua GitHub Gist bi mat (chi tai khoan GitHub cua ban xem duoc)
+// ---------------------------------------------------------------------------
+
+const SKILLS_GIST_FILE: &str = "dyllo-skills.json";
+
+fn sync_cfg_path() -> PathBuf {
+    crate::config_dir().join("skills_sync.json")
+}
+
+fn skills_dir() -> PathBuf {
+    crate::config_dir().join("skills")
+}
+
+fn gist_id() -> String {
+    fs::read_to_string(sync_cfg_path())
+        .ok()
+        .and_then(|t| serde_json::from_str::<Value>(&t).ok())
+        .and_then(|v| v.get("gist_id").and_then(|x| x.as_str()).map(|s| s.to_string()))
+        .unwrap_or_default()
+}
+
+pub fn skills_push() -> String {
+    let dir = skills_dir();
+    let mut files: Vec<(String, String)> = Vec::new();
+    if let Ok(rd) = fs::read_dir(&dir) {
+        for e in rd.flatten() {
+            let p = e.path();
+            if !p.extension().and_then(|x| x.to_str()).map(|x| x.eq_ignore_ascii_case("md")).unwrap_or(false) {
+                continue;
+            }
+            let name = p.file_name().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if name.is_empty() || name.contains("..") || name.contains('/') || name.contains('\\') {
+                continue;
+            }
+            if let Ok(t) = fs::read_to_string(&p) {
+                files.push((name, t));
+            }
+        }
+    }
+    files.sort_by(|a, b| a.0.cmp(&b.0));
+    let mut map = serde_json::Map::new();
+    for (k, v) in &files {
+        map.insert(k.clone(), Value::String(v.clone()));
+    }
+    let payload = json!({"version": 1, "updated_at": crate::now_millis(), "skills": Value::Object(map)}).to_string();
+    let body = json!({
+        "description": "Dyllo Agent - dong bo ky nang (bi mat)",
+        "public": false,
+        "files": { SKILLS_GIST_FILE: { "content": payload } }
+    })
+    .to_string();
+    let tmp = std::env::temp_dir().join(format!("dyllo-skills-{}.json", std::process::id()));
+    if let Err(e) = fs::write(&tmp, body) {
+        return format!("LỖI: không ghi được tệp tạm: {e}");
+    }
+    let tmp_arg = tmp.to_string_lossy().to_string();
+    let cur = gist_id();
+    let res: Result<String, String> = if cur.is_empty() {
+        match run_capture("gh", &["api", "--method", "POST", "/gists", "--input", &tmp_arg], None, 45) {
+            Ok((true, out, _)) => match serde_json::from_str::<Value>(&out).ok().and_then(|v| v.get("id").and_then(|x| x.as_str()).map(|s| s.to_string())) {
+                Some(id) => Ok(id),
+                None => Err("GitHub không trả về id gist.".to_string()),
+            },
+            Ok((false, o, e)) => Err(format!("GitHub báo lỗi: {}", short(if !e.is_empty() { &e } else { &o }))),
+            Err(e) => Err(e),
+        }
+    } else {
+        let endpoint = format!("/gists/{cur}");
+        match run_capture("gh", &["api", "--method", "PATCH", &endpoint, "--input", &tmp_arg], None, 45) {
+            Ok((true, _, _)) => Ok(cur.clone()),
+            Ok((false, o, e)) => Err(format!("GitHub báo lỗi: {}", short(if !e.is_empty() { &e } else { &o }))),
+            Err(e) => Err(e),
+        }
+    };
+    let _ = fs::remove_file(&tmp);
+    match res {
+        Ok(gid) => {
+            let _ = fs::write(sync_cfg_path(), json!({"gist_id": gid}).to_string());
+            format!("Đã đẩy {} kỹ năng lên GitHub Gist bí mật (chỉ tài khoản GitHub của bạn xem được). Sang máy khác bấm Kéo về để nhận.", files.len())
+        }
+        Err(e) => format!("LỖI: không đẩy được kỹ năng: {e}"),
+    }
+}
+
+pub fn skills_pull() -> String {
+    let id = gist_id();
+    if id.is_empty() {
+        return "LỖI: máy này chưa có bản đẩy kỹ năng nào. Hãy bấm Đẩy lên GitHub ở máy đang có kỹ năng trước, hoặc dán gist id vào Cài đặt.".into();
+    }
+    let endpoint = format!("/gists/{id}");
+    match run_capture("gh", &["api", &endpoint], None, 45) {
+        Ok((true, out, _)) => {
+            let v: Value = match serde_json::from_str(&out) {
+                Ok(x) => x,
+                Err(_) => return "LỖI: GitHub trả dữ liệu không hợp lệ.".into(),
+            };
+            let content = v
+                .get("files")
+                .and_then(|f| f.get(SKILLS_GIST_FILE))
+                .and_then(|f| f.get("content"))
+                .and_then(|c| c.as_str())
+                .unwrap_or("");
+            let inner: Value = match serde_json::from_str(content) {
+                Ok(x) => x,
+                Err(_) => return "LỖI: nội dung gist không đọc được.".into(),
+            };
+            let dir = skills_dir();
+            if let Err(e) = fs::create_dir_all(&dir) {
+                return format!("LỖI: không tạo được thư mục kỹ năng: {e}");
+            }
+            let mut n = 0usize;
+            let mut skipped = 0usize;
+            if let Some(map) = inner.get("skills").and_then(|x| x.as_object()) {
+                for (name, val) in map {
+                    let txt = val.as_str().unwrap_or("");
+                    if !name.ends_with(".md") || name.contains("..") || name.contains('/') || name.contains('\\') {
+                        skipped += 1;
+                        continue;
+                    }
+                    if fs::write(dir.join(name), txt).is_ok() {
+                        n += 1;
+                    } else {
+                        skipped += 1;
+                    }
+                }
+            }
+            format!(
+                "Đã kéo {n} kỹ năng từ GitHub về máy (lưu trong thư mục kỹ năng chung).{} Mở lại Cài đặt để thấy danh sách mới.",
+                if skipped > 0 { format!(" Bỏ qua {skipped} mục không hợp lệ.") } else { String::new() }
+            )
+        }
+        Ok((false, o, e)) => format!("LỖI: GitHub báo lỗi: {}", short(if !e.is_empty() { &e } else { &o })),
+        Err(e) => format!("LỖI: {e}"),
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Dang nhap GitHub 1 cham (gh auth login --web)
 // ---------------------------------------------------------------------------
 

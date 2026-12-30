@@ -198,13 +198,19 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 - Đăng nhập GitHub 1 chạm bằng `gh`, gọi GitHub API (đọc repo, issue, PR; ghi luôn hỏi)
 - Kết nối ứng dụng OAuth: Notion, Slack, Gmail (công cụ tìm đọc, gửi/tạo luôn hỏi)
 - Giọng đọc Windows (`text_to_speech`), sửa ảnh cơ bản (`edit_image`), video từ ảnh (`create_video`, cần ffmpeg)
+- Điều khiển ứng dụng Windows bằng cây nút/ô nhập (UI Automation): `ui_windows`, `ui_tree`, `ui_click`, `ui_set_text`, `ui_activate` — bấm đúng nút, nhập chữ không cần tọa độ (luôn hỏi trước)
+- Chạy lệnh quyền quản trị: `run_as_admin` (luôn hỏi trước, Windows hiện cửa sổ UAC)
+- Danh mục dịch vụ bên thứ ba: `find_service`, `service_guide` (Supabase, Neon, Vercel, Netlify, Cloudflare, Railway, Render, Stripe, Resend, Upstash, Firebase, Google Cloud) kèm hướng dẫn đăng ký và biến môi trường
+- Đăng web nhanh: `publish_site`, `list_sites`, `unpublish_site` — phục vụ thử mục tĩnh tại `/site/<id>/` qua máy chủ web/tunnel
+- Đồng bộ kỹ năng giữa các máy qua GitHub Gist bí mật: nút **Đẩy lên GitHub** / **Kéo về máy** trong Cài đặt hoặc công cụ `sync_skills`
+- Âm thanh: `create_sound` (hiệu ứng), `create_music` (nhạc nền đơn giản, không phải AI); dựng video: `edit_video` (cắt, đổi cỡ, đổi tốc độ, tắt tiếng, ghép giọng đọc, đốt phụ đề .srt)
 - Bộ định tuyến tự chọn model theo việc
 - Máy chủ web nội bộ: xem và nhắn việc từ điện thoại hoặc trình duyệt, kể cả khi đóng cửa sổ app
 
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.20.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.21.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -307,7 +313,7 @@ Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
 - App dùng thêm dịch vụ ảnh miễn phí Pollinations khi tạo ảnh (chỉ gửi câu lệnh mô tả ảnh tới `image.pollinations.ai`)
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.19.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.21.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

@@ -1779,6 +1779,22 @@ function renderOauth() {
 }
 
 let ttsVoices = [];
+async function runSkillSync(mode, btn) {
+  const msg = $('#skill-sync-msg');
+  if (btn) btn.disabled = true;
+  if (msg) msg.textContent = mode === 'push' ? 'Đang đẩy kỹ năng lên GitHub…' : 'Đang kéo kỹ năng từ GitHub…';
+  try {
+    const r = await invoke('skills_sync', { mode });
+    const text = String(r || '');
+    if (msg) msg.textContent = text;
+    if (text.indexOf('LỖI') === 0) toast(text, 4500);
+    if (mode === 'pull') { try { await loadSkills(); } catch (e) {} }
+  } catch (err) {
+    if (msg) msg.textContent = 'Lỗi: ' + String(err && err.message ? err.message : err);
+  }
+  if (btn) btn.disabled = false;
+}
+
 async function loadTtsVoices() {
   const sel = $('#tts-voice');
   if (!sel) return;
@@ -3184,6 +3200,10 @@ function bindUi() {
     if (msg) msg.textContent = 'Đã lưu "' + r.name + '". Server tự khởi động ở lượt chat sau.';
   };
   /* Ky nang & luat trong Cai dat */
+  const skillPushBtn = $('#skill-push');
+  if (skillPushBtn) skillPushBtn.onclick = () => runSkillSync('push', skillPushBtn);
+  const skillPullBtn = $('#skill-pull');
+  if (skillPullBtn) skillPullBtn.onclick = () => runSkillSync('pull', skillPullBtn);
   $('#skill-save').onclick = saveSkillForm;
   $('#skill-cancel').onclick = resetSkillForm;
   $('#skill-list').onchange = (e) => {

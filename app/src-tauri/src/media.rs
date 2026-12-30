@@ -558,3 +558,430 @@ pub fn tool_create_video(app: Option<&AppHandle>, root: &Path, args: &Value) -> 
         total
     )
 }
+
+// ---------------------------------------------------------------------------
+// Am thanh: hieu ung (SFX) va nhac nen don gian — tao WAV bang code, khong can mang
+// ---------------------------------------------------------------------------
+
+const SR: u32 = 44100;
+
+fn write_wav(path: &Path, samples: &[f32]) -> Result<(), String> {
+    let data_len = (samples.len() * 2) as u32;
+    let mut d: Vec<u8> = Vec::with_capacity(44 + samples.len() * 2);
+    d.extend_from_slice(b"RIFF");
+    d.extend_from_slice(&(36 + data_len).to_le_bytes());
+    d.extend_from_slice(b"WAVEfmt ");
+    d.extend_from_slice(&16u32.to_le_bytes());
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.extend_from_slice(&1u16.to_le_bytes());
+    d.extend_from_slice(&SR.to_le_bytes());
+    d.extend_from_slice(&(SR * 2).to_le_bytes());
+    d.extend_from_slice(&2u16.to_le_bytes());
+    d.extend_from_slice(&16u16.to_le_bytes());
+    d.extend_from_slice(b"data");
+    d.extend_from_slice(&data_len.to_le_bytes());
+    for s in samples {
+        let v = (s.clamp(-1.0, 1.0) * 32767.0) as i16;
+        d.extend_from_slice(&v.to_le_bytes());
+    }
+    fs::write(path, d).map_err(|e| format!("Không ghi được tệp WAV: {e}"))
+}
+
+fn add_tone(buf: &mut [f32], start: f64, dur: f64, f0: f64, f1: f64, amp: f32, wave: u8, attack: f64, release: f64) {
+    let s0 = (start * SR as f64).round().max(0.0) as usize;
+    let n = (dur * SR as f64).round().max(1.0) as usize;
+    let mut phase = 0.0f64;
+    for i in 0..n {
+        let idx = s0 + i;
+        if idx >= buf.len() {
+            break;
+        }
+        let t = i as f64 / SR as f64;
+        let f = f0 + (f1 - f0) * (i as f64 / n as f64);
+        phase += 2.0 * std::f64::consts::PI * f / SR as f64;
+        let raw = match wave {
+            0 => phase.sin(),
+            1 => {
+                if phase.sin() >= 0.0 { 0.7 } else { -0.7 }
+            }
+            2 => phase.sin() + (2.0 * phase).sin() * 0.22 + (3.0 * phase).sin() * 0.1,
+            _ => phase.sin() * (0.65 + 0.35 * (2.0 * std::f64::consts::PI * 5.0 * t).sin()),
+        };
+        let e = (t / attack.max(0.001)).min(1.0) * ((dur - t) / release.max(0.001)).clamp(0.0, 1.0);
+        buf[idx] += (raw as f32) * amp * (e as f32).max(0.0);
+    }
+}
+
+fn add_noise(buf: &mut [f32], start: f64, dur: f64, amp: f32) {
+    let s0 = (start * SR as f64) as usize;
+    let n = (dur * SR as f64) as usize;
+    let mut x: u32 = 0x1234_5678;
+    let mut lp = 0.0f32;
+    for i in 0..n {
+        let idx = s0 + i;
+        if idx >= buf.len() {
+            break;
+        }
+        x ^= x << 13;
+        x ^= x >> 17;
+        x ^= x << 5;
+        let w = (x as f32 / u32::MAX as f32) * 2.0 - 1.0;
+        let p = i as f32 / n as f32;
+        lp = lp * 0.94 + w * 0.06;
+        let env = (p * std::f32::consts::PI).sin().powi(2);
+        buf[idx] += lp * amp * env * 3.5 * (1.0 - p * 0.6);
+    }
+}
+
+fn normalize(buf: &mut [f32]) {
+    let peak = buf.iter().fold(0.0f32, |m, v| m.max(v.abs()));
+    if peak > 0.96 {
+        let k = 0.96 / peak;
+        for v in buf.iter_mut() {
+            *v *= k;
+        }
+    }
+}
+
+pub fn tool_create_sound(app: Option<&AppHandle>, root: &Path, args: &Value) -> String {
+    let path_rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if path_rel.is_empty() || !path_rel.to_lowercase().ends_with(".wav") {
+        return "LỖI: cần path kết thúc bằng .wav (ví dụ audio/ting.wav).".into();
+    }
+    let kind = args.get("kind").and_then(|v| v.as_str()).unwrap_or("notify").trim().to_lowercase();
+    let secs = args.get("seconds").and_then(|v| v.as_f64()).unwrap_or(1.0).clamp(0.2, 10.0);
+    let dst = match crate::resolve_for_write(root, &path_rel) {
+        Ok(p) => p,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut buf = vec![0f32; (secs * SR as f64).round() as usize];
+    match kind.as_str() {
+        "chime" => {
+            add_tone(&mut buf, 0.0, secs * 0.6, 783.99, 783.99, 0.45, 0, 0.01, 0.5);
+            add_tone(&mut buf, secs * 0.28, secs * 0.62, 1174.66, 1174.66, 0.4, 0, 0.01, 0.55);
+        }
+        "success" => {
+            for (i, f) in [523.25, 659.25, 783.99, 1046.5].iter().enumerate() {
+                add_tone(&mut buf, i as f64 * secs * 0.15, secs * 0.45, *f, *f, 0.38, 2, 0.01, 0.35);
+            }
+        }
+        "error" => {
+            add_tone(&mut buf, 0.0, secs * 0.45, 196.0, 185.0, 0.38, 1, 0.01, 0.15);
+            add_tone(&mut buf, secs * 0.45, secs * 0.5, 146.8, 138.0, 0.38, 1, 0.01, 0.2);
+        }
+        "click" => {
+            add_tone(&mut buf, 0.0, 0.07, 1800.0, 900.0, 0.5, 0, 0.002, 0.06);
+        }
+        "pop" => {
+            add_tone(&mut buf, 0.0, secs.min(0.18), 350.0, 950.0, 0.5, 2, 0.003, 0.12);
+        }
+        "coin" => {
+            add_tone(&mut buf, 0.0, secs * 0.25, 987.77, 987.77, 0.36, 1, 0.005, 0.2);
+            add_tone(&mut buf, secs * 0.25, secs * 0.6, 1318.51, 1318.51, 0.36, 1, 0.005, 0.5);
+        }
+        "alarm" => {
+            let step = 0.22f64;
+            let n = ((secs / step).floor() as usize).max(1);
+            for i in 0..n {
+                let f = if i % 2 == 0 { 880.0 } else { 660.0 };
+                add_tone(&mut buf, i as f64 * step, step * 0.8, f, f, 0.36, 1, 0.01, 0.08);
+            }
+        }
+        "whoosh" => {
+            add_noise(&mut buf, 0.0, secs, 0.5);
+        }
+        "notify" => {
+            for (i, f) in [880.0, 1108.73, 1318.51].iter().enumerate() {
+                add_tone(&mut buf, i as f64 * 0.12, secs * 0.65, *f, *f, 0.32, 2, 0.008, 0.5);
+            }
+        }
+        _ => return "LỖI: kind phải là chime, notify, success, error, click, pop, coin, alarm hoặc whoosh.".into(),
+    }
+    normalize(&mut buf);
+    if let Err(e) = write_wav(&dst, &buf) {
+        return format!("LỖI: {e}");
+    }
+    let size = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+    emit_artifact(app, root, &dst, "wav");
+    format!("Đã tạo âm thanh '{kind}' tại {} ({} bytes, {:.1} giây, WAV 44.1 kHz).", rel_of(root, &dst, &path_rel), size, secs)
+}
+
+pub fn tool_create_music(app: Option<&AppHandle>, root: &Path, args: &Value) -> String {
+    let path_rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if path_rel.is_empty() || !path_rel.to_lowercase().ends_with(".wav") {
+        return "LỖI: cần path kết thúc bằng .wav (ví dụ audio/nhac.wav).".into();
+    }
+    let mood = args.get("mood").and_then(|v| v.as_str()).unwrap_or("happy").trim().to_lowercase();
+    let secs = args.get("seconds").and_then(|v| v.as_f64()).unwrap_or(8.0).clamp(3.0, 30.0);
+    let (bpm, base, scale, prog): (f64, f64, &[i32], &[&[i32]]) = match mood.as_str() {
+        "happy" => (116.0, 261.63, &[0, 2, 4, 5, 7, 9, 11], &[&[0, 4, 7], &[5, 9, 12], &[7, 11, 14], &[0, 4, 7]]),
+        "calm" => (72.0, 220.0, &[0, 3, 5, 7, 10], &[&[0, 3, 7], &[5, 8, 12], &[3, 7, 10], &[0, 3, 7]]),
+        "epic" => (92.0, 220.0, &[0, 2, 3, 5, 7, 8, 10], &[&[0, 3, 7], &[8, 12, 15], &[5, 8, 12], &[7, 10, 14]]),
+        "lofi" => (80.0, 174.61, &[0, 2, 4, 5, 7, 9, 11], &[&[0, 4, 7, 11], &[2, 5, 9, 12], &[7, 11, 14, 17], &[5, 9, 12, 16]]),
+        _ => return "LỖI: mood phải là happy, calm, epic hoặc lofi.".into(),
+    };
+    let dst = match crate::resolve_for_write(root, &path_rel) {
+        Ok(p) => p,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let beat = 60.0 / bpm;
+    let bar = beat * 4.0;
+    let total = (secs * SR as f64).round() as usize;
+    let mut buf = vec![0f32; total];
+    let bars = ((secs / bar).ceil() as usize).max(1);
+    let mut seed: u32 = match mood.as_str() { "happy" => 0x1357_9BDF, "calm" => 0x2468_ACE1, "epic" => 0x0F1E_2D3C, _ => 0x55AA_33CC };
+    let mut rnd = |m: u32| -> u32 { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; seed % m };
+    for b in 0..bars {
+        let bar_start = b as f64 * bar;
+        let chord = prog[b % prog.len()];
+        for semi in chord {
+            let f = base / 2.0 * 2f64.powf(*semi as f64 / 12.0);
+            add_tone(&mut buf, bar_start, bar * 1.02, f, f, 0.16, 3, 0.08, bar * 0.4);
+            let fh = base * 2f64.powf(*semi as f64 / 12.0);
+            add_tone(&mut buf, bar_start, bar * 0.95, fh, fh, 0.07, 0, 0.12, bar * 0.3);
+        }
+        let steps = 8usize;
+        for s in 0..steps {
+            if rnd(4) == 3 && mood != "happy" {
+                continue;
+            }
+            let deg = scale[rnd(scale.len() as u32) as usize];
+            let oct = if rnd(3) == 0 { 4.0 } else { 2.0 };
+            let f = base * oct * 2f64.powf(deg as f64 / 12.0);
+            add_tone(&mut buf, bar_start + s as f64 * beat / 2.0, beat * 0.46, f, f, 0.2, 2, 0.012, 0.16);
+        }
+        if mood == "epic" {
+            add_tone(&mut buf, bar_start, beat * 0.5, 55.0, 50.0, 0.3, 1, 0.005, 0.2);
+            add_tone(&mut buf, bar_start + beat * 2.0, beat * 0.5, 55.0, 50.0, 0.26, 1, 0.005, 0.2);
+        }
+        if mood == "lofi" {
+            add_tone(&mut buf, bar_start, beat * 0.4, 62.0, 55.0, 0.28, 0, 0.004, 0.2);
+            add_tone(&mut buf, bar_start + beat * 2.5, beat * 0.4, 62.0, 55.0, 0.22, 0, 0.004, 0.2);
+        }
+    }
+    normalize(&mut buf);
+    if let Err(e) = write_wav(&dst, &buf) {
+        return format!("LỖI: {e}");
+    }
+    let size = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+    emit_artifact(app, root, &dst, "wav");
+    format!("Đã tạo nhạc nền '{mood}' tại {} ({} bytes, {:.1} giây, {bpm:.0} nhịp/phút, WAV 44.1 kHz). Nhạc do code tự tạo (không phải AI).", rel_of(root, &dst, &path_rel), size, secs)
+}
+
+// ---------------------------------------------------------------------------
+// Dung video co ban: cat, doi kich thuoc, doi toc do, tat tieng, ghep audio, phu de
+// ---------------------------------------------------------------------------
+
+pub fn tool_edit_video(app: Option<&AppHandle>, root: &Path, args: &Value) -> String {
+    let input_rel = args.get("input").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let out_rel = args.get("output").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if input_rel.is_empty() || out_rel.is_empty() {
+        return "LỖI: thiếu input hoặc output (video .mp4).".into();
+    }
+    if !out_rel.to_lowercase().ends_with(".mp4") {
+        return "LỖI: output phải kết thúc bằng .mp4.".into();
+    }
+    let src = match crate::resolve_in_root(root, &input_rel) {
+        Ok(p) => p,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    if !src.is_file() {
+        return format!("LỖI: không tìm thấy video gốc '{input_rel}'.");
+    }
+    let dst = match crate::resolve_for_write(root, &out_rel) {
+        Ok(p) => p,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    if dst == src {
+        return "LỖI: output phải khác video gốc. Hãy đặt tên tệp mới.".into();
+    }
+    let ffmpeg = match find_ffmpeg() {
+        Some(p) => p,
+        None => return "LỖI: chưa có ffmpeg trên máy. Cài ffmpeg (hoặc đặt biến DYLLO_FFMPEG trỏ tới ffmpeg.exe) rồi thử lại.".into(),
+    };
+    let start = args.get("start").and_then(|v| v.as_f64()).unwrap_or(0.0).max(0.0);
+    let duration = args.get("duration").and_then(|v| v.as_f64()).filter(|v| *v > 0.0);
+    let width = args.get("scale_width").and_then(|v| v.as_i64()).map(|w| (w / 2 * 2).clamp(160, 1920));
+    let speed = args.get("speed").and_then(|v| v.as_f64()).unwrap_or(1.0);
+    if !(0.5..=2.0).contains(&speed) {
+        return "LỖI: speed phải trong khoảng 0.5 đến 2.0 (ví dụ 0.5 là chậm gấp đôi, 2.0 là nhanh gấp đôi).".into();
+    }
+    let mute = args.get("mute").and_then(|v| v.as_bool()).unwrap_or(false);
+    let audio_rel = args.get("audio").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let audio_path = if audio_rel.is_empty() {
+        None
+    } else {
+        match crate::resolve_in_root(root, &audio_rel) {
+            Ok(p) if p.is_file() => Some(p),
+            Ok(_) => return format!("LỖI: không tìm thấy tệp âm thanh '{audio_rel}'."),
+            Err(e) => return format!("LỖI: {e}"),
+        }
+    };
+    let subs_rel = args.get("subtitles").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let mut temp_subs: Option<PathBuf> = None;
+    let mut vf: Vec<String> = Vec::new();
+    if (speed - 1.0).abs() > 0.001 {
+        vf.push(format!("setpts=PTS/{speed:.4}"));
+    }
+    if let Some(w) = width {
+        vf.push(format!("scale={w}:-2"));
+    }
+    if !subs_rel.is_empty() {
+        let subs = match crate::resolve_in_root(root, &subs_rel) {
+            Ok(p) if p.is_file() => p,
+            Ok(_) => return format!("LỖI: không tìm thấy tệp phụ đề '{subs_rel}' (định dạng .srt)."),
+            Err(e) => return format!("LỖI: {e}"),
+        };
+        let data = match fs::read(&subs) {
+            Ok(d) => d,
+            Err(e) => return format!("LỖI: không đọc được tệp phụ đề: {e}"),
+        };
+        let tp = temp_path("subs").with_extension("srt");
+        if let Err(e) = fs::write(&tp, data) {
+            return format!("LỖI: không ghi được tệp phụ đề tạm: {e}");
+        }
+        let esc = plain_path(&tp).replace('\\', "/").replace(':', "\\:").replace('\'', "\\'");
+        vf.push(format!("subtitles=filename='{esc}'"));
+        temp_subs = Some(tp);
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let mut argv: Vec<String> = vec!["-y".into(), "-hide_banner".into(), "-loglevel".into(), "error".into()];
+    if start > 0.0 {
+        argv.push("-ss".into());
+        argv.push(format!("{start:.3}"));
+    }
+    if let Some(d) = duration {
+        argv.push("-t".into());
+        argv.push(format!("{d:.3}"));
+    }
+    argv.push("-i".into());
+    argv.push(plain_path(&src));
+    let has_external_audio = audio_path.is_some() && !mute;
+    if let Some(ap) = audio_path.as_ref() {
+        if !mute {
+            argv.push("-i".into());
+            argv.push(plain_path(ap));
+        }
+    }
+    if !vf.is_empty() {
+        argv.push("-vf".into());
+        argv.push(vf.join(","));
+    }
+    argv.push("-map".into());
+    argv.push("0:v:0".into());
+    let tempo = |s: f64| format!("atempo={s:.4}");
+    if mute {
+        argv.push("-an".into());
+    } else if has_external_audio {
+        argv.push("-map".into());
+        argv.push("1:a:0".into());
+        if (speed - 1.0).abs() > 0.001 {
+            argv.push("-af".into());
+            argv.push(tempo(speed));
+        }
+        argv.push("-shortest".into());
+    } else {
+        argv.push("-map".into());
+        argv.push("0:a:0?".into());
+        if (speed - 1.0).abs() > 0.001 {
+            argv.push("-af".into());
+            argv.push(tempo(speed));
+        }
+    }
+    argv.push("-c:v".into());
+    argv.push("libx264".into());
+    argv.push("-preset".into());
+    argv.push("veryfast".into());
+    argv.push("-crf".into());
+    argv.push("23".into());
+    argv.push("-pix_fmt".into());
+    argv.push("yuv420p".into());
+    if !mute {
+        argv.push("-c:a".into());
+        argv.push("aac".into());
+        argv.push("-b:a".into());
+        argv.push("128k".into());
+    }
+    argv.push("-movflags".into());
+    argv.push("+faststart".into());
+    argv.push(plain_path(&dst));
+    let mut cmd = Command::new(&ffmpeg);
+    cmd.args(&argv).current_dir(root).stdin(Stdio::null()).stdout(Stdio::piped()).stderr(Stdio::piped());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(t) = temp_subs {
+                let _ = fs::remove_file(t);
+            }
+            return format!("LỖI: không chạy được ffmpeg ({}): {e}", ffmpeg.display());
+        }
+    };
+    let deadline = Instant::now() + Duration::from_secs(300);
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(e) => return format!("LỖI: lỗi chờ ffmpeg: {e}"),
+        }
+        if Instant::now() > deadline {
+            let _ = child.kill();
+            let _ = child.wait();
+            return "LỖI: ffmpeg chạy quá lâu (quá 5 phút).".into();
+        }
+        std::thread::sleep(Duration::from_millis(120));
+    }
+    let out = match child.wait_with_output() {
+        Ok(o) => o,
+        Err(e) => return format!("LỖI: không đọc được kết quả ffmpeg: {e}"),
+    };
+    if let Some(t) = temp_subs {
+        let _ = fs::remove_file(t);
+    }
+    if !out.status.success() {
+        let err = String::from_utf8_lossy(&out.stderr);
+        return format!("LỖI: ffmpeg không sửa được video: {}", err.trim().chars().take(500).collect::<String>());
+    }
+    if !dst.is_file() {
+        return "LỖI: ffmpeg chạy xong nhưng không thấy tệp video.".into();
+    }
+    let size = fs::metadata(&dst).map(|m| m.len()).unwrap_or(0);
+    let mut done: Vec<String> = Vec::new();
+    if start > 0.0 || duration.is_some() {
+        done.push(format!("cắt từ {start:.1} giây{}", duration.map(|d| format!(", dài {d:.1} giây")).unwrap_or_default()));
+    }
+    if let Some(w) = width {
+        done.push(format!("rộng {w}px"));
+    }
+    if (speed - 1.0).abs() > 0.001 {
+        done.push(format!("tốc độ x{speed:.2}"));
+    }
+    if mute {
+        done.push("tắt tiếng".into());
+    } else if has_external_audio {
+        done.push(format!("ghép âm thanh {audio_rel}"));
+    }
+    if !subs_rel.is_empty() {
+        done.push(format!("phụ đề {subs_rel}"));
+    }
+    emit_artifact(app, root, &dst, "mp4");
+    format!(
+        "Đã sửa video và lưu tại {} ({} bytes{}).{}",
+        rel_of(root, &dst, &out_rel),
+        size,
+        if done.is_empty() { String::new() } else { format!(": {}", done.join(", ")) },
+        if has_external_audio { " Video dài bằng đoạn ngắn hơn giữa video và âm thanh." } else { "" }
+    )
+}
