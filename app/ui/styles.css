@@ -806,11 +806,12 @@ svg.gear { stroke-width: 1.8; }
 .test-hit { color: #4ade80; font-weight: 700; }
 .test-miss { color: var(--text-3); font-weight: 700; }
 .test-err { color: #fca5a5; }
-.btn.danger { color: #fca5a5; }
+.btn.ghost.danger { background: rgba(248,113,113,.1); border-color: rgba(248,113,113,.32); color: #fca5a5; }
+.btn.ghost.danger:hover { background: rgba(248,113,113,.2); border-color: rgba(248,113,113,.5); color: #fff; }
 .mcp-form .web-actions { flex-wrap: wrap; }
 
 /* Tao du an tu mau */
-.template-modal { width: min(640px, 94vw); }
+.template-modal { width: min(640px, 94vw); max-height: calc(100vh - 36px); overflow-y: auto; }
 .tpl-list { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 8px; margin: 12px 0 14px; }
 .tpl-card { text-align: left; padding: 10px 11px; border: 1px solid var(--line-2); border-radius: 11px; background: rgba(255,255,255,.025); color: var(--text); cursor: pointer; display: flex; flex-direction: column; gap: 4px; }
 .tpl-card:hover { border-color: rgba(62,139,255,.45); background: rgba(62,139,255,.06); }

@@ -1405,8 +1405,14 @@ async function saveSettings() {
 /* ------------------------------------------------------------------ */
 /* Tao du an tu mau + trang da chia se                                */
 /* ------------------------------------------------------------------ */
+function plainPath(p) {
+  let s = String(p || '');
+  if (/^\\\\\?\\UNC\\/i.test(s)) s = '\\\\' + s.slice(8);
+  else if (s.startsWith('\\\\?\\')) s = s.slice(4);
+  return s;
+}
 function dirNameOf(p) {
-  const s = String(p || '').replace(/[\\/]+$/, '');
+  const s = plainPath(p).replace(/[\\/]+$/, '');
   const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
   let d = i > 0 ? s.slice(0, i) : '';
   if (/^[A-Za-z]:$/.test(d)) d += '\\';
@@ -1459,7 +1465,7 @@ function closeTemplateModal() {
 async function browseTemplateParent() {
   try {
     const d = await invoke('pick_directory');
-    if (d) $('#template-parent').value = d;
+    if (d) $('#template-parent').value = plainPath(d);
   } catch (e) {
     toast(String(e && e.message ? e.message : e), 3200);
   }
