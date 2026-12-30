@@ -31,6 +31,11 @@ Dyllo Agent có thể:
 - Ước tính chi phí USD theo lượt và cả phiên từ bảng giá model trên máy chủ API; đặt giới hạn token mỗi phiên
 - Tab **WEB** ở bảng bên phải: xem trực tiếp trang web đang chạy; tự mở khi agent gọi `browser_preview`
 - Điều khiển Chrome có sẵn: agent tự mở trang, bấm, gõ, cuộn và chụp ảnh (`browser_navigate`, `browser_click`, `browser_type`, `browser_scroll`, `browser_screenshot`); ảnh chụp được gửi kèm để model tự nhìn
+- Điều khiển chuột và bàn phím thật trên Windows: xem màn hình (`pc_screenshot`), di chuột, bấm, cuộn, kéo (`pc_mouse_move`, `pc_mouse_click`, `pc_mouse_scroll`, `pc_mouse_drag`), gõ chữ có dấu (`pc_type`), bấm phím và tổ hợp phím (`pc_key`). Mỗi thao tác (trừ chụp màn hình) luôn hỏi bạn cho phép trước
+- Tạo dự án nhanh từ mẫu có sẵn: nút **Tạo dự án từ mẫu…** ở thanh bên hoặc công cụ `list_templates`, `create_project` (trang tĩnh, React + Vite, Tauri 2, Python)
+- Đăng trang web tĩnh lên GitHub Pages bằng công cụ `publish_github_pages` (dùng tài khoản GitHub đã đăng nhập bằng `gh` CLI, luôn hỏi bạn trước khi đẩy)
+- Trang HTML sống, chia sẻ link chỉ xem: `share_page`, `update_share`, `revoke_share`, `list_shares`; link có hạn dùng, thu hồi được trong **Cài đặt → TRANG ĐÃ CHIA SẺ**, xuất PDF bằng `export_pdf`
+- Web điện thoại cài lên màn hình chính (PWA): có biểu tượng riêng, nút cài đặt và thông báo khi agent xong hoặc đang chờ duyệt; bấm duyệt ngay trên điện thoại
 
 ## Hướng dẫn dự án (`AGENTS.md`)
 
@@ -92,6 +97,42 @@ Dyllo Agent dùng Google Chrome (hoặc Microsoft Edge) đã cài trên máy, ch
 - `browser_close()`: đóng phiên Chrome ẩn. App cũng tự đóng khi thoát.
 
 Agent nên làm mỗi lượt một thao tác rồi gọi `browser_screenshot` để xem kết quả. Nếu đang dùng model **Tự động (router)**, app tự chọn model nhìn ảnh khi có ảnh chụp; nếu đang chọn một model không nhận ảnh, app gửi đường dẫn ảnh dạng chữ thay vì ảnh. `browser_preview` vẫn dùng cho kiểm tra nhanh một lần; `browser_open` mở trang trong trình duyệt thường để bạn xem.
+
+## Điều khiển chuột và bàn phím máy tính
+
+Dyllo Agent điều khiển được chuột và bàn phím thật trên Windows (không chỉ trong trình duyệt):
+
+- `pc_screenshot()`: chụp màn hình chính thành PNG, lưu ở `%APPDATA%\Dyllo Agent\screenshots\pc-<thời gian>.png` và gửi ảnh cho model tự nhìn.
+- `pc_mouse_move(x, y)`: di chuyển con trỏ tới tọa độ pixel trên màn hình chính.
+- `pc_mouse_click(x?, y?, button?, clicks?)`: bấm trái/phải/giữa, bấm đúp với `clicks: 2`; bỏ tọa độ thì bấm tại chỗ đang đứng.
+- `pc_mouse_scroll(direction?, amount?)`: cuộn xuống/lên/trái/phải.
+- `pc_mouse_drag(from_x, from_y, to_x, to_y, button?)`: kéo chuột (kéo cửa sổ, thanh trượt, bôi đen chữ).
+- `pc_type(text)`: gõ chữ Unicode (kể cả tiếng Việt có dấu) vào cửa sổ đang được chọn.
+- `pc_key(keys, times?)`: bấm phím hoặc tổ hợp phím như `enter`, `esc`, `tab`, `f5`, `ctrl+s`, `alt+tab`, `ctrl+shift+t`, `win`.
+
+Mỗi thao tác chuột/bàn phím (trừ `pc_screenshot`) **luôn hỏi bạn cho phép** trước khi làm, kể cả khi bật Tự chạy lệnh. Agent con không được dùng các công cụ này. Cách dùng hiệu quả: chụp màn hình → xem vị trí → làm một thao tác → chụp lại để kiểm tra.
+
+## Mẫu dự án
+
+Bấm **Tạo dự án từ mẫu…** ở thanh bên: chọn mẫu, đặt tên thư mục, chọn thư mục cha rồi bấm **Tạo dự án**. App tạo sẵn các tệp rồi mở luôn dự án mới. Có 4 mẫu: **Trang web tĩnh** (HTML/CSS/JS), **React + Vite**, **Ứng dụng Tauri 2**, **Python**. Agent cũng gọi được `list_templates` và `create_project(template, name, parent?)`.
+
+## Đăng web tĩnh lên GitHub Pages
+
+Công cụ `publish_github_pages(folder?, repo?, description?)` đẩy thư mục tĩnh (phải có `index.html`) lên nhánh `gh-pages` của GitHub Pages. App dùng GitHub CLI (`gh`) đã đăng nhập trên máy; nếu kho chưa có thì tự tạo kho **công khai** (tên kho mặc định theo tên thư mục) rồi bật Pages. **Mỗi lần đăng đều hỏi bạn cho phép trước khi đẩy** — kể cả khi bật Tự chạy lệnh. Cần cài `gh` (https://cli.github.com) và chạy `gh auth login` một lần. Sau khi đẩy, GitHub cần 1–2 phút để trang lên sóng.
+
+## Trang HTML sống, chia sẻ link chỉ xem
+
+Agent dùng `share_page(title, html, expires_in?, refresh_seconds?)` để tạo trang HTML (bảng điều khiển, sơ đồ, bảng trắng, báo cáo) và trả về link công khai dạng `/s/<id>`:
+
+- Chỉ xem, không cần mã truy cập. `expires_in` nhận `30m`, `12h`, `7d`, `2w` hoặc `never`; `refresh_seconds` cho trang tự tải lại.
+- `update_share(id, title?, html?, expires_in?, refresh_seconds?)` cập nhật nội dung, giữ nguyên link cũ.
+- `revoke_share(id)` thu hồi ngay; link cũ báo không tồn tại. Trong **Cài đặt → TRANG ĐÃ CHIA SẺ** có thể chép link hoặc thu hồi.
+- Link dùng địa chỉ tunnel nếu đang bật **Truy cập từ xa**, không thì dùng `localhost` (chỉ mở trên máy này).
+- `export_pdf(path, share_id? | html? | url?)` xuất trang hoặc HTML thành tệp PDF trong dự án bằng Chrome/Edge chạy ẩn.
+
+## Web điện thoại trên màn hình chính (PWA)
+
+Mở trang web của Dyllo Agent trên điện thoại rồi bấm nút **cài lên màn hình chính** (biểu tượng mũi tên xuống ở thanh trên; trên iPhone dùng Chia sẻ → Thêm vào MH chính). App có tên **Dyllo**, biểu tượng riêng và mở toàn màn hình. Bấm chuông ở thanh trên để bật thông báo: khi agent xong, đang chờ duyệt hoặc đang hỏi bạn, điện thoại báo để bạn mở và bấm **Cho phép / Từ chối** ngay. Thông báo web cần HTTPS (tunnel) hoặc localhost và quyền của trình duyệt.
 
 ## Luật tự động (`rules.json`)
 
@@ -159,7 +200,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.18.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.19.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -262,7 +303,7 @@ Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
 - App dùng thêm dịch vụ ảnh miễn phí Pollinations khi tạo ảnh (chỉ gửi câu lệnh mô tả ảnh tới `image.pollinations.ai`)
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.18.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.19.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

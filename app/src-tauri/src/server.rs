@@ -16,6 +16,9 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter};
 
 const WEBUI: &str = include_str!("../../ui/webui.html");
+const SW_JS: &str = include_str!("../../ui/sw.js");
+const PWA_ICON_128: &[u8] = include_bytes!("../icons/128x128.png");
+const PWA_ICON_256: &[u8] = include_bytes!("../icons/128x128@2x.png");
 
 #[derive(Clone)]
 struct Served {
@@ -140,6 +143,23 @@ pub fn info(_state: &AppState) -> Value {
         "serveo_register": serveo_register_url(),
         "web_enabled": cfg.web_enabled
     })
+}
+
+// Dia chi goc de tao link cong khai: uu tien tunnel dang bat, khong co thi dung localhost.
+pub fn local_base() -> String {
+    let s = served().lock().unwrap().clone();
+    match s {
+        Some(v) if v.port > 0 => format!("http://localhost:{}", v.port),
+        _ => String::new(),
+    }
+}
+
+pub fn public_base() -> String {
+    let url = tunnel().lock().unwrap().url.trim().trim_end_matches('/').to_string();
+    if !url.is_empty() {
+        return url;
+    }
+    local_base()
 }
 
 pub fn open_local_ui(app: &AppHandle) {
@@ -336,6 +356,59 @@ fn notify_chats_changed(changed_chat: Option<&str>) {
 
 fn route(stream: &mut TcpStream, req: Req, state: AppState) {
     let path = req.path.as_str();
+    // Trang chia se cong khai, chi xem: /s/<id> (khong can token, co han dung / thu hoi).
+    if req.method == "GET" {
+        if let Some(id) = path.strip_prefix("/s/") {
+            let id = id.trim_end_matches('/');
+            match crate::shares::public_html(id) {
+                Some(html) => respond(stream, 200, "text/html; charset=utf-8", html.as_bytes()),
+                None => {
+                    let body = "<!doctype html><html lang=\"vi\"><head><meta charset=\"utf-8\"><meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>Không có trang</title></head><body style=\"font-family:Segoe UI,system-ui,sans-serif;background:#0a0f1c;color:#e6edf8;display:flex;align-items:center;justify-content:center;min-height:100vh;margin:0\"><div style=\"max-width:460px;padding:28px;text-align:center\"><h1 style=\"font-size:22px\">Trang không tồn tại</h1><p style=\"color:#9fb0cf\">Liên kết đã hết hạn, đã bị thu hồi hoặc không đúng.</p></div></body></html>";
+                    respond(stream, 404, "text/html; charset=utf-8", body.as_bytes());
+                }
+            }
+            return;
+        }
+        // PWA: service worker, icon, manifest (manifest kem token trong start_url).
+        if path == "/sw.js" {
+            respond(stream, 200, "application/javascript; charset=utf-8", SW_JS.as_bytes());
+            return;
+        }
+        if path == "/pwa/icon-128.png" {
+            respond(stream, 200, "image/png", PWA_ICON_128);
+            return;
+        }
+        if path == "/pwa/icon-256.png" {
+            respond(stream, 200, "image/png", PWA_ICON_256);
+            return;
+        }
+        if path == "/manifest.webmanifest" {
+            let want = served().lock().unwrap().as_ref().map(|s| s.token.clone()).unwrap_or_default();
+            let got = req.query.get("t").cloned().unwrap_or_default();
+            if want.is_empty() || got != want {
+                respond_json(stream, 404, &json!({"error": "Không có manifest."}));
+                return;
+            }
+            let manifest = json!({
+                "name": "Dyllo Agent",
+                "short_name": "Dyllo",
+                "description": "Dieu khien Dyllo Agent tren may tinh tu dien thoai",
+                "start_url": format!("/t/{want}/"),
+                "scope": format!("/t/{want}/"),
+                "display": "standalone",
+                "orientation": "any",
+                "background_color": "#070a12",
+                "theme_color": "#070a12",
+                "lang": "vi",
+                "icons": [
+                    {"src": "/pwa/icon-128.png", "sizes": "128x128", "type": "image/png", "purpose": "any"},
+                    {"src": "/pwa/icon-256.png", "sizes": "256x256", "type": "image/png", "purpose": "any maskable"}
+                ]
+            });
+            respond(stream, 200, "application/manifest+json; charset=utf-8", manifest.to_string().as_bytes());
+            return;
+        }
+    }
     let token_page = path
         .strip_prefix("/t/")
         .map(|r| !r.is_empty() && !r.trim_end_matches('/').contains('/'))
@@ -404,6 +477,18 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
                 "chats": brief
             }),
         );
+        return;
+    }
+
+    if req.method == "GET" && path == "/api/shares" {
+        respond_json(stream, 200, &crate::shares::list_json());
+        return;
+    }
+
+    if req.method == "POST" && path == "/api/share/revoke" {
+        let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let ok = !id.is_empty() && crate::shares::revoke(&id);
+        respond_json(stream, 200, &json!({"ok": ok}));
         return;
     }
 

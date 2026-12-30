@@ -71,6 +71,21 @@ const TOOL_META = {
   browser_scroll: { label: 'Cuộn trang', cls: 'i-cyan', icon: SVG.globe },
   browser_screenshot: { label: 'Chụp trang web', cls: 'i-pink', icon: SVG.image },
   browser_close: { label: 'Đóng Chrome', cls: 'i-blue', icon: SVG.globe },
+  pc_screenshot: { label: 'Chụp màn hình', cls: 'i-pink', icon: SVG.image },
+  pc_mouse_move: { label: 'Di chuột', cls: 'i-blue', icon: SVG.edit },
+  pc_mouse_click: { label: 'Bấm chuột', cls: 'i-amber', icon: SVG.edit },
+  pc_mouse_scroll: { label: 'Cuộn chuột', cls: 'i-cyan', icon: SVG.list },
+  pc_mouse_drag: { label: 'Kéo chuột', cls: 'i-amber', icon: SVG.replace },
+  pc_type: { label: 'Gõ bàn phím', cls: 'i-purple', icon: SVG.edit },
+  pc_key: { label: 'Bấm phím', cls: 'i-purple', icon: SVG.terminal },
+  list_templates: { label: 'Xem mẫu dự án', cls: 'i-blue', icon: SVG.list },
+  create_project: { label: 'Tạo dự án', cls: 'i-green', icon: SVG.folder },
+  publish_github_pages: { label: 'Đăng GitHub Pages', cls: 'i-cyan', icon: SVG.globe },
+  share_page: { label: 'Tạo trang chia sẻ', cls: 'i-green', icon: SVG.globe },
+  update_share: { label: 'Cập nhật trang chia sẻ', cls: 'i-blue', icon: SVG.edit },
+  revoke_share: { label: 'Thu hồi trang chia sẻ', cls: 'i-pink', icon: SVG.x },
+  list_shares: { label: 'Danh sách trang chia sẻ', cls: 'i-blue', icon: SVG.list },
+  export_pdf: { label: 'Xuất PDF', cls: 'i-pink', icon: SVG.fileText },
   use_skill: { label: 'Dùng kỹ năng', cls: 'i-purple', icon: SVG.sparkle },
   spawn_subagent: { label: 'Agent con', cls: 'i-green', icon: SVG.sparkle },
   start_background_command: { label: 'Chạy nền', cls: 'i-cyan', icon: SVG.run },
@@ -154,6 +169,9 @@ let skillsState = [];
 let skillsLoaded = false;
 let rulesState = { rules: [], errors: [] };
 let rulesLoaded = false;
+let templatesState = [];
+let templatePicked = '';
+let sharesState = [];
 let editingSkill = null;
 let editingRule = null;
 const SUB_ROLES = {
@@ -1313,6 +1331,7 @@ function openSettings() {
   loadMcp();
   resetSkillForm();
   resetRuleForm();
+  loadShares();
   loadSkills();
   loadRules();
   checkUpdateNow(false);
@@ -1381,6 +1400,131 @@ async function saveSettings() {
   } catch (e) {
     toast(String(e && e.message ? e.message : e), 3200);
   }
+}
+
+/* ------------------------------------------------------------------ */
+/* Tao du an tu mau + trang da chia se                                */
+/* ------------------------------------------------------------------ */
+function dirNameOf(p) {
+  const s = String(p || '').replace(/[\\/]+$/, '');
+  const i = Math.max(s.lastIndexOf('\\'), s.lastIndexOf('/'));
+  let d = i > 0 ? s.slice(0, i) : '';
+  if (/^[A-Za-z]:$/.test(d)) d += '\\';
+  return d;
+}
+function renderTemplateList() {
+  const box = $('#template-list');
+  if (!box) return;
+  if (!templatesState.length) {
+    box.innerHTML = '<div class="mini-empty">Không có mẫu dự án nào.</div>';
+    return;
+  }
+  let h = '';
+  templatesState.forEach((t) => {
+    h += '<button type="button" class="tpl-card' + (t.id === templatePicked ? ' on' : '') + '" data-tpl="' + esc(t.id) + '">' +
+      '<div class="tpl-name">' + esc(t.name || t.id) + '</div>' +
+      '<div class="tpl-desc">' + esc(t.desc || '') + '</div>' +
+      (t.hint ? '<div class="tpl-hint">' + esc(t.hint) + '</div>' : '') +
+      '</button>';
+  });
+  box.innerHTML = h;
+}
+function selectTemplate(id) {
+  templatePicked = id;
+  renderTemplateList();
+}
+async function openTemplateModal() {
+  $('#template-overlay').classList.remove('hidden');
+  const msg = $('#template-msg');
+  msg.className = 'tpl-msg';
+  msg.textContent = '';
+  $('#template-name').value = '';
+  const root = String(settings.root || '');
+  $('#template-parent').value = root ? dirNameOf(root) : '';
+  const box = $('#template-list');
+  box.innerHTML = '<div class="mini-empty">Đang đọc…</div>';
+  try {
+    const list = await invoke('list_templates');
+    templatesState = Array.isArray(list) ? list : [];
+    if (!templatesState.some((t) => t.id === templatePicked)) templatePicked = templatesState.length ? templatesState[0].id : '';
+    renderTemplateList();
+  } catch (e) {
+    box.innerHTML = '<div class="mini-empty bad">Lỗi đọc mẫu: ' + esc(String(e && e.message ? e.message : e)) + '</div>';
+  }
+  setTimeout(() => $('#template-name').focus(), 40);
+}
+function closeTemplateModal() {
+  $('#template-overlay').classList.add('hidden');
+}
+async function browseTemplateParent() {
+  try {
+    const d = await invoke('pick_directory');
+    if (d) $('#template-parent').value = d;
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3200);
+  }
+}
+async function createTemplateProject() {
+  const msg = $('#template-msg');
+  msg.className = 'tpl-msg';
+  const template = templatePicked;
+  const name = ($('#template-name').value || '').trim();
+  const parent = ($('#template-parent').value || '').trim();
+  if (!template) { msg.textContent = 'Chọn một mẫu.'; msg.classList.add('bad'); return; }
+  if (!name) { msg.textContent = 'Nhập tên thư mục dự án.'; msg.classList.add('bad'); $('#template-name').focus(); return; }
+  if (!parent) { msg.textContent = 'Chọn thư mục cha.'; msg.classList.add('bad'); return; }
+  const btn = $('#template-create');
+  btn.disabled = true;
+  msg.textContent = 'Đang tạo dự án…';
+  try {
+    const res = await invoke('create_template_project', { template, name, parent });
+    const count = (res && Array.isArray(res.files)) ? res.files.length : 0;
+    closeTemplateModal();
+    toast('Đã tạo dự án ' + basename((res && res.path) || name) + ' (' + count + ' tệp)');
+    if (res && res.path) await openProject(res.path);
+  } catch (e) {
+    msg.className = 'tpl-msg bad';
+    msg.textContent = String(e && e.message ? e.message : e);
+  }
+  btn.disabled = false;
+}
+
+function fmtRemain(expires) {
+  if (!expires) return 'không hết hạn';
+  const ms = Number(expires) - Date.now();
+  if (ms <= 0) return 'đã hết hạn';
+  const m = Math.ceil(ms / 60000);
+  if (m < 60) return 'còn ' + m + ' phút';
+  if (m < 1440) return 'còn ' + Math.round(m / 60) + ' giờ';
+  return 'còn ' + Math.round(m / 1440) + ' ngày';
+}
+async function loadShares() {
+  const box = $('#share-list');
+  if (!box) return;
+  try {
+    const res = await invoke('list_shares');
+    sharesState = (res && Array.isArray(res.shares)) ? res.shares : [];
+    renderShares();
+  } catch (e) {
+    box.innerHTML = '<div class="mini-empty bad">Lỗi đọc trang chia sẻ: ' + esc(String(e && e.message ? e.message : e)) + '</div>';
+  }
+}
+function renderShares() {
+  const box = $('#share-list');
+  if (!box) return;
+  if (!sharesState.length) {
+    box.innerHTML = '<div class="mini-empty">Chưa có trang chia sẻ nào. Nhờ agent tạo bảng điều khiển, sơ đồ hoặc báo cáo bằng công cụ share_page.</div>';
+    return;
+  }
+  let h = '';
+  sharesState.forEach((s) => {
+    h += '<div class="share-row">' +
+      '<div class="skill-main"><div class="skill-name">' + esc(s.title || '(không tiêu đề)') + ' <span class="src-tag">' + esc(fmtRemain(s.expires)) + '</span></div>' +
+      '<div class="skill-desc share-link" title="' + esc(s.link || '') + '">' + esc(s.link || '(máy chủ web đang tắt)') + '</div></div>' +
+      (s.link ? '<button class="btn ghost sm" type="button" data-share-copy="' + esc(s.id) + '">Chép link</button>' : '') +
+      '<button class="btn ghost sm danger" type="button" data-share-revoke="' + esc(s.id) + '">Thu hồi</button></div>';
+  });
+  box.innerHTML = h;
 }
 
 /* ------------------------------------------------------------------ */
@@ -2198,6 +2342,14 @@ function bindUi() {
   $('#btn-new').onclick = newChat;
   $('#btn-workspace').onclick = pickWorkspace;
   $('#btn-folder').onclick = pickWorkspace;
+  $('#btn-template').onclick = openTemplateModal;
+  $('#template-close').onclick = closeTemplateModal;
+  $('#template-cancel').onclick = closeTemplateModal;
+  $('#template-browse').onclick = browseTemplateParent;
+  $('#template-create').onclick = createTemplateProject;
+  $('#template-list').onclick = (e) => { const c = e.target.closest('[data-tpl]'); if (c) selectTemplate(c.dataset.tpl); };
+  $('#template-overlay').onclick = (e) => { if (e.target === $('#template-overlay')) closeTemplateModal(); };
+  $('#template-name').addEventListener('keydown', (e) => { if (e.key === 'Enter' && !e.isComposing) { e.preventDefault(); createTemplateProject(); } });
   $('#btn-settings-2').onclick = openSettings;
   $('#rail-toggle').onclick = toggleSidebar;
   $('#rail-new').onclick = newChat;
@@ -2539,6 +2691,29 @@ function bindUi() {
   });
 
   /* Cai dat */
+  $('#share-list').onclick = async (e) => {
+    const cp = e.target.closest('[data-share-copy]');
+    if (cp) {
+      const s = sharesState.find((x) => x.id === cp.dataset.shareCopy);
+      if (!s || !s.link) return;
+      const ok = await copyText(s.link);
+      toast(ok ? 'Đã sao chép link' : 'Không sao chép được');
+      return;
+    }
+    const rv = e.target.closest('[data-share-revoke]');
+    if (rv) {
+      const id = rv.dataset.shareRevoke;
+      rv.disabled = true;
+      try {
+        await invoke('revoke_share', { id });
+        toast('Đã thu hồi trang chia sẻ');
+        await loadShares();
+      } catch (err) {
+        rv.disabled = false;
+        toast(String(err && err.message ? err.message : err), 3200);
+      }
+    }
+  };
   $('#settings-close').onclick = closeSettings;
   $('#settings-cancel').onclick = closeSettings;
   $('#settings-save').onclick = saveSettings;

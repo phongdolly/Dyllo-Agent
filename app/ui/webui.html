@@ -4,6 +4,12 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#070a12">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Dyllo">
+<link rel="apple-touch-icon" href="/pwa/icon-128.png">
+<link id="manifestLink" rel="manifest" href="">
 <title>Dyllo Agent</title>
 <style>
 :root{--bg:#070a12;--surface:#0d1322;--line:rgba(255,255,255,.08);--text:#eef3fb;--text2:#a7b3c9;--text3:#6c7a93;--accent:#3e8bff;--cyan:#7dd3fc;--green:#4ade80;--red:#f87171;--amber:#fbbf24}
@@ -42,6 +48,8 @@ input:focus,textarea:focus,select:focus{border-color:rgba(62,139,255,.6)}
 .top{display:flex;align-items:center;gap:8px;padding:10px 12px;border-bottom:1px solid var(--line);background:rgba(7,10,18,.75);backdrop-filter:blur(8px);flex:none}
 .iconbtn{width:36px;height:36px;border-radius:9px;display:flex;align-items:center;justify-content:center;font-size:19px;color:var(--text2);flex:none}
 .iconbtn:active{background:rgba(255,255,255,.08)}
+.iconbtn.on{color:var(--cyan)}
+.iconbtn.hide{display:none}
 .ptag{font-size:12px;font-weight:700;color:#8ab8ff;background:rgba(62,139,255,.12);border:1px solid rgba(62,139,255,.25);padding:4px 9px;border-radius:999px;max-width:38vw;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;flex:none}
 .modelsel{flex:1;min-width:0;max-width:290px;padding:6px 8px;font-size:12px;border-radius:9px}
 .dot{width:8px;height:8px;border-radius:50%;background:var(--green);flex:none}
@@ -118,6 +126,12 @@ input:focus,textarea:focus,select:focus{border-color:rgba(62,139,255,.6)}
       <span class="ptag" id="rootTag">…</span>
       <select class="modelsel" id="modelSel" title="Model"></select>
       <span class="dot" id="dot" title="Đang rảnh"></span>
+      <button class="iconbtn" id="btn-notify" title="Bật thông báo khi agent xong hoặc chờ duyệt">
+        <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M4 7a4 4 0 0 1 8 0c0 3 1.2 4 1.5 4.3H2.5C2.8 11 4 10 4 7z"/><path d="M6.5 13a1.5 1.5 0 0 0 3 0"/></svg>
+      </button>
+      <button class="iconbtn hide" id="btn-install" title="Cài lên màn hình chính">
+        <svg viewBox="0 0 16 16" width="17" height="17" fill="none" stroke="currentColor" stroke-width="1.4" stroke-linecap="round" stroke-linejoin="round"><path d="M8 2.5v8M4.8 7.5L8 10.7l3.2-3.2M3 13h10"/></svg>
+      </button>
     </header>
     <div class="scroll" id="scroll">
       <section class="hero" id="hero">
@@ -156,12 +170,12 @@ input:focus,textarea:focus,select:focus{border-color:rgba(62,139,255,.6)}
   <div class="card">
     <h2>Dyllo Agent hỏi</h2>
     <p id="confirmChat" class="hide" style="font-size:12px;color:var(--text3)"></p>
-    <p>Agent muốn chạy lệnh sau trên máy tính của bạn:</p>
+    <p>Agent muốn thực hiện thao tác sau trên máy tính của bạn:</p>
     <p id="confirmReason" class="hide" style="color:#f0b35a;font-weight:600"></p>
     <pre id="confirmCmd"></pre>
     <div class="row">
       <button class="btn ghost" id="denyBtn">Từ chối</button>
-      <button class="btn primary" id="allowBtn">Cho phép chạy</button>
+      <button class="btn primary" id="allowBtn">Cho phép</button>
     </div>
   </div>
 </div>
@@ -200,6 +214,57 @@ async function api(path, opts) {
 
 function showLogin() { $('#login').classList.remove('hide'); setTimeout(() => $('#tokenIn').focus(), 50); }
 
+/* ---------------- PWA: cai len man hinh chinh + thong bao ---------------- */
+let DEFERRED_INSTALL = null;
+window.addEventListener('beforeinstallprompt', (e) => {
+  e.preventDefault();
+  DEFERRED_INSTALL = e;
+  const b = $('#btn-install');
+  if (b) b.classList.remove('hide');
+});
+window.addEventListener('appinstalled', () => {
+  DEFERRED_INSTALL = null;
+  const b = $('#btn-install');
+  if (b) b.classList.add('hide');
+  toast('Đã cài Dyllo lên màn hình chính');
+});
+function notifyPermissionLabel() {
+  const b = $('#btn-notify');
+  if (!b) return;
+  if (!('Notification' in window)) { b.classList.add('hide'); return; }
+  b.classList.remove('hide');
+  if (Notification.permission === 'granted') { b.classList.add('on'); b.title = 'Thông báo đang bật'; }
+  else {
+    b.classList.remove('on');
+    b.title = Notification.permission === 'denied' ? 'Thông báo đang bị chặn trong trình duyệt' : 'Bật thông báo khi agent xong hoặc chờ duyệt';
+  }
+}
+async function setupPwa() {
+  try {
+    const link = $('#manifestLink');
+    if (link && TOKEN) link.href = '/manifest.webmanifest?t=' + encodeURIComponent(TOKEN);
+    notifyPermissionLabel();
+    if ('serviceWorker' in navigator) {
+      try { await navigator.serviceWorker.register('/sw.js'); } catch (e) {}
+    }
+  } catch (e) {}
+}
+function notify(title, body) {
+  try {
+    if (!('Notification' in window) || Notification.permission !== 'granted') return;
+    const opts = { body: body || '', icon: '/pwa/icon-128.png', badge: '/pwa/icon-128.png', tag: 'dyllo-' + Date.now() };
+    const showLocal = () => { try { new Notification(title, opts); } catch (e) {} };
+    if (navigator.serviceWorker && navigator.serviceWorker.getRegistration) {
+      navigator.serviceWorker.getRegistration().then((reg) => {
+        if (reg && reg.showNotification) { try { reg.showNotification(title, opts); } catch (e) { showLocal(); } }
+        else showLocal();
+      }).catch(showLocal);
+      return;
+    }
+    showLocal();
+  } catch (e) {}
+}
+
 /* ---------------- noi dung ---------------- */
 function mdLite(text) {
   let html = esc(text || '');
@@ -229,7 +294,12 @@ function toolLabel(name) {
     start_background_command: 'Chạy nền', read_background_output: 'Đọc output nền',
     list_background_commands: 'Lệnh nền', stop_background_command: 'Dừng lệnh nền',
     send_background_input: 'Gửi input nền', ask_user: 'Hỏi người dùng', update_plan: 'Lập kế hoạch',
-    search_chats: 'Tìm trong chat', create_image: 'Tạo ảnh'
+    search_chats: 'Tìm trong chat', create_image: 'Tạo ảnh',
+    pc_screenshot: 'Chụp màn hình', pc_mouse_move: 'Di chuột', pc_mouse_click: 'Bấm chuột',
+    pc_mouse_scroll: 'Cuộn chuột', pc_mouse_drag: 'Kéo chuột', pc_type: 'Gõ bàn phím', pc_key: 'Bấm phím',
+    list_templates: 'Xem mẫu dự án', create_project: 'Tạo dự án', publish_github_pages: 'Đăng GitHub Pages',
+    share_page: 'Tạo trang chia sẻ', update_share: 'Cập nhật trang chia sẻ', revoke_share: 'Thu hồi trang chia sẻ',
+    list_shares: 'Danh sách trang chia sẻ', export_pdf: 'Xuất PDF'
   };
   if (m[name]) return m[name];
   if (name.indexOf('mcp__') === 0) return 'MCP: ' + name.slice(5).replace(/__/g, ' / ');
@@ -535,11 +605,13 @@ async function handleEvent(ev) {
   }
   if (ev.type === 'confirm_request') {
     CONFIRM_Q.push({ command: ev.command || '', reason: ev.reason || '', chatId: ev.chat_id || '', requestId: ev.request_id });
+    notify('Dyllo Agent đang chờ duyệt', ev.command || 'Có thao tác cần bạn cho phép');
     showNextConfirm();
     return;
   }
   if (ev.type === 'ask_request') {
     const opts = Array.isArray(ev.options) ? ev.options : [];
+    notify('Dyllo Agent cần bạn trả lời', ev.question || 'Có câu hỏi cần bạn trả lời');
     const text = (ev.question || '') + '\n\n' + opts.map((o, i) => (i + 1) + '. ' + o).join('\n');
     const a = window.prompt(text, opts[0] || '');
     let answer = '';
@@ -625,6 +697,7 @@ async function handleEvent(ev) {
       ex.done = true;
       chat.updatedAt = Date.now();
       save = true;
+      notify(ex.error ? 'Dyllo Agent báo lỗi' : 'Dyllo Agent đã xong', (chat.title || 'Cuộc trò chuyện') + (ex.error ? ': ' + ex.error : ''));
       if (!isCurrent || document.hidden) toast((ex.error ? 'Lỗi: ' : 'Xong: ') + (chat.title || 'Cuộc trò chuyện'), 5000);
       break;
   }
@@ -779,10 +852,32 @@ function bind() {
     try {
       await reloadState();
       try { localStorage.setItem('dyllo.web.token', TOKEN); } catch (e) {}
+      setupPwa();
       bootAfterLogin();
     } catch (e) { toast(e.message || 'Mã truy cập không đúng.'); }
   };
   $('#tokenIn').onkeydown = (e) => { if (e.key === 'Enter') $('#loginBtn').click(); };
+  const bn = $('#btn-notify');
+  if (bn) bn.onclick = async () => {
+    if (!('Notification' in window)) { toast('Trình duyệt này không hỗ trợ thông báo.'); return; }
+    if (Notification.permission === 'granted') { toast('Thông báo đã bật.'); return; }
+    if (Notification.permission === 'denied') { toast('Thông báo đang bị chặn. Mở cài đặt trình duyệt để cho phép.'); return; }
+    try {
+      const p = await Notification.requestPermission();
+      notifyPermissionLabel();
+      toast(p === 'granted' ? 'Đã bật thông báo.' : 'Bạn chưa cho phép thông báo.');
+    } catch (e) { toast('Không xin được quyền thông báo.'); }
+  };
+  const bi = $('#btn-install');
+  if (bi) bi.onclick = async () => {
+    if (!DEFERRED_INSTALL) { toast('iPhone: Chia sẻ → Thêm vào MH chính. Android: menu trình duyệt → Cài ứng dụng.', 4200); return; }
+    try {
+      DEFERRED_INSTALL.prompt();
+      await DEFERRED_INSTALL.userChoice;
+      DEFERRED_INSTALL = null;
+      bi.classList.add('hide');
+    } catch (e) {}
+  };
 }
 
 async function start() {
@@ -799,6 +894,7 @@ async function start() {
     try { history.replaceState(null, '', '/'); } catch (e) {}
   }
   if (!TOKEN) { showLogin(); return; }
+  setupPwa();
   try {
     await bootAfterLogin();
   } catch (e) {

@@ -64,6 +64,12 @@
       <svg class="chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>
     </button>
 
+    <button class="sb-workspace" id="btn-template" title="Tạo dự án mới từ mẫu có sẵn">
+      <svg viewBox="0 0 16 16"><path d="M3 8h10M8 3v10"/></svg>
+      <span class="grow ellipsis">Tạo dự án từ mẫu…</span>
+      <svg class="chev" viewBox="0 0 16 16"><path d="M6 4l4 4-4 4"/></svg>
+    </button>
+
     <div class="sb-search">
       <svg viewBox="0 0 16 16"><circle cx="7" cy="7" r="4.2"/><path d="M10.2 10.2L13.5 13.5"/></svg>
       <input id="chat-search" type="text" placeholder="Tìm trong lịch sử chat…" autocomplete="off" spellcheck="false">
@@ -240,7 +246,7 @@
     </div>
     <h2>Dyllo Agent hỏi</h2>
     <p id="confirm-chat" class="confirm-chat hidden"></p>
-    <p>Dyllo Agent muốn thực hiện thao tác sau trong thư mục làm việc:</p>
+    <p>Dyllo Agent muốn thực hiện thao tác sau trên máy tính của bạn:</p>
     <div class="confirm-reason hidden" id="confirm-reason"></div>
     <pre class="confirm-cmd" id="confirm-cmd"></pre>
     <div class="modal-actions">
@@ -266,6 +272,38 @@
     </div>
     <div class="modal-actions">
       <button class="btn ghost" id="ask-skip" type="button">Bỏ qua</button>
+    </div>
+  </div>
+</div>
+
+<!-- Hop thoai tao du an tu mau -->
+<div class="overlay hidden" id="template-overlay">
+  <div class="modal template-modal">
+    <div class="modal-head">
+      <div>
+        <h2>Tạo dự án từ mẫu</h2>
+        <p class="sub">Chọn mẫu, đặt tên và chọn thư mục cha. Dyllo tạo sẵn các tệp rồi mở dự án.</p>
+      </div>
+      <button class="icon-btn" id="template-close" title="Đóng">
+        <svg viewBox="0 0 16 16"><path d="M4 4l8 8M12 4l-8 8"/></svg>
+      </button>
+    </div>
+    <div class="tpl-list" id="template-list">Đang đọc…</div>
+    <label class="field">
+      <span>Tên thư mục dự án</span>
+      <input id="template-name" type="text" placeholder="vd: my-website" spellcheck="false" autocomplete="off">
+    </label>
+    <div class="field">
+      <span>Thư mục cha</span>
+      <div class="key-row">
+        <input id="template-parent" type="text" placeholder="Chọn thư mục cha…" spellcheck="false" autocomplete="off">
+        <button class="btn ghost sm" id="template-browse" type="button">Chọn…</button>
+      </div>
+    </div>
+    <div id="template-msg" class="tpl-msg"></div>
+    <div class="modal-actions">
+      <button class="btn ghost" id="template-cancel" type="button">Huỷ</button>
+      <button class="btn primary" id="template-create" type="button">Tạo dự án</button>
     </div>
   </div>
 </div>
@@ -323,6 +361,11 @@
         <button class="btn ghost sm" id="open-cfg" type="button">Mở thư mục cấu hình</button>
       </div>
       <small>Đóng cửa sổ app sẽ thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Kỹ năng và luật có thể thêm ngay bên dưới. MCP: tệp <b>mcp.json</b> trong thư mục cấu hình.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">TRANG ĐÃ CHIA SẺ (CHỈ XEM)</div>
+      <div id="share-list" class="skill-list">Đang đọc…</div>
+      <small>Trang HTML sống do agent tạo bằng công cụ <b>share_page</b>. Link chỉ xem, có hạn dùng, thu hồi được. Bấm <b>Thu hồi</b> để link cũ ngừng hoạt động ngay.</small>
     </div>
     <div class="web-box">
       <div class="web-title">KỸ NĂNG (SKILLS)</div>

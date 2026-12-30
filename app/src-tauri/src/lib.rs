@@ -17,11 +17,15 @@ use tauri::{AppHandle, Emitter, Manager, State};
 
 mod artifacts;
 mod docread;
+mod github;
 mod mcp;
 mod net;
+mod pc;
 mod server;
+mod shares;
+mod templates;
 
-const VERSION: &str = "1.18.0";
+const VERSION: &str = "1.19.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -1999,7 +2003,224 @@ fn tools(_root: &Path) -> Value {
     ]);
     let mut defs = base.as_array().cloned().unwrap_or_default();
     defs.extend(mcp::tool_definitions());
+    defs.extend(extra_tools());
     Value::Array(defs)
+}
+
+// Cong cu bo sung: dieu khien may tinh, mau du an, GitHub Pages, trang chia se, xuat PDF.
+fn extra_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "pc_screenshot",
+                "description": "Capture the primary Windows desktop screen as a PNG and send the image to you so you can see all apps. Use it before and after pc_mouse_* / pc_key / pc_type actions. Returns the image path and screen size in pixels. Mouse coordinates are 0..width-1 and 0..height-1.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "pc_mouse_move",
+                "description": "Move the Windows desktop mouse cursor to screen coordinates (x, y). This controls the real computer, not the browser. The user must confirm each action.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "x": {"type": "integer", "description": "X coordinate in pixels from the left edge of the primary screen."},
+                        "y": {"type": "integer", "description": "Y coordinate in pixels from the top edge of the primary screen."}
+                    },
+                    "required": ["x", "y"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "pc_mouse_click",
+                "description": "Click the real Windows desktop mouse. Optionally move to (x, y) first. Use button left/right/middle; clicks 2 for double-click. The user must confirm each action.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "x": {"type": "integer", "description": "Optional X coordinate. Omit to click at the current cursor position."},
+                        "y": {"type": "integer", "description": "Optional Y coordinate. Omit to click at the current cursor position."},
+                        "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button. Default left."},
+                        "clicks": {"type": "integer", "description": "Number of clicks: 1 (default) or 2 for double-click."}
+                    },
+                    "required": []
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "pc_mouse_scroll",
+                "description": "Scroll with the Windows desktop mouse wheel at the current cursor position. Direction down/up/left/right; amount is number of wheel notches (default 3). The user must confirm each action.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "direction": {"type": "string", "enum": ["down", "up", "left", "right"], "description": "Scroll direction. Default down."},
+                        "amount": {"type": "integer", "description": "Number of wheel notches, 1 to 30. Default 3."}
+                    },
+                    "required": []
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "pc_mouse_drag",
+                "description": "Drag with the left (or right/middle) mouse button on the Windows desktop from (from_x, from_y) to (to_x, to_y). Use for moving windows, sliders, selecting text. The user must confirm.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "from_x": {"type": "integer"}, "from_y": {"type": "integer"},
+                        "to_x": {"type": "integer"}, "to_y": {"type": "integer"},
+                        "button": {"type": "string", "enum": ["left", "right", "middle"], "description": "Mouse button. Default left."}
+                    },
+                    "required": ["from_x", "from_y", "to_x", "to_y"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "pc_type",
+                "description": "Type Unicode text (including Vietnamese) into the currently focused window on the Windows desktop. Click the target field first with pc_mouse_click. The user must confirm.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"text": {"type": "string", "description": "Text to type. Supports Unicode and newlines."}},
+                    "required": ["text"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "pc_key",
+                "description": "Press a key or key combination on the Windows desktop, for example enter, esc, tab, space, backspace, delete, up, down, left, right, f5, ctrl+s, alt+tab, ctrl+shift+t, win. Optional times to repeat. The user must confirm.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "keys": {"type": "string", "description": "Key name or combo like ctrl+s, alt+tab, enter, esc."},
+                        "times": {"type": "integer", "description": "Repeat count, 1 to 50. Default 1."}
+                    },
+                    "required": ["keys"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_templates",
+                "description": "List built-in project templates (static HTML site, React/Vite, Tauri 2, Python) with their ids and hints.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "create_project",
+                "description": "Create a new project folder from a built-in template inside the working directory. Returns the created folder and files. The user can also create projects from the app UI.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "template": {"type": "string", "enum": ["static", "react-vite", "tauri", "python"], "description": "Template id from list_templates."},
+                        "name": {"type": "string", "description": "Project folder name, for example my-site."},
+                        "parent": {"type": "string", "description": "Optional parent folder relative to the working directory. Default '.' (working directory root)."}
+                    },
+                    "required": ["template", "name"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "publish_github_pages",
+                "description": "Publish a static site folder (must contain index.html) to GitHub Pages using GitHub CLI (gh) logged in on this PC. Creates a public repo if needed and pushes the folder to the gh-pages branch. ALWAYS waits for user confirmation before pushing. Use it for static sites only.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "folder": {"type": "string", "description": "Static site folder relative to the working directory. Default '.'"},
+                        "repo": {"type": "string", "description": "Optional repo name (my-site) or owner/name. Default: repo named after the folder in the logged-in GitHub account."},
+                        "description": {"type": "string", "description": "Optional short description for a newly created repo."}
+                    },
+                    "required": []
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "share_page",
+                "description": "Create a live read-only HTML page (dashboard, diagram, whiteboard, report) with a public link served by Dyllo's web server. Returns the link, id and expiry. Links can expire and can be revoked later. The HTML can be full document or a body fragment.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "title": {"type": "string", "description": "Page title."},
+                        "html": {"type": "string", "description": "HTML content: full document or fragment. Can include CSS, SVG and JavaScript."},
+                        "expires_in": {"type": "string", "description": "How long the link works: 30m, 12h, 7d, 2w or never (default never)."},
+                        "refresh_seconds": {"type": "integer", "description": "Optional auto-reload interval in seconds (0 = off, 2 to 3600)."}
+                    },
+                    "required": ["title", "html"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "update_share",
+                "description": "Update the title, HTML content, expiry or auto-reload interval of an existing shared page. The link stays the same.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Share id returned by share_page or list_shares."},
+                        "title": {"type": "string", "description": "Optional new title."},
+                        "html": {"type": "string", "description": "Optional new HTML content."},
+                        "expires_in": {"type": "string", "description": "Optional new expiry: 30m, 12h, 7d, 2w or never."},
+                        "refresh_seconds": {"type": "integer", "description": "Optional new auto-reload interval in seconds (0 = off)."}
+                    },
+                    "required": ["id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "revoke_share",
+                "description": "Revoke a shared page. The old link stops working immediately.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {"id": {"type": "string", "description": "Share id to revoke."}},
+                    "required": ["id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "list_shares",
+                "description": "List shared read-only pages with their ids, titles, links and expiry.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "export_pdf",
+                "description": "Render a shared page, an HTML string or a URL to a PDF file inside the working directory using Chrome/Edge headless. Good for exporting dashboards, diagrams and reports to PDF.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Output PDF path relative to the working directory, ending in .pdf (for example report.pdf)."},
+                        "share_id": {"type": "string", "description": "Optional id of a shared page to render."},
+                        "html": {"type": "string", "description": "Optional HTML document or fragment to render."},
+                        "url": {"type": "string", "description": "Optional http(s) URL to render."}
+                    },
+                    "required": ["path"]
+                }
+            }
+        })
+    ]
 }
 
 // ---------------------------------------------------------------------------
@@ -2371,6 +2592,7 @@ fn system_prompt(root: &Path) -> String {
         root.display(),
         skills
     );
+    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n");
     if let Some((rel, text)) = project_instructions(root) {
         p.push_str(&format!("\n\nProject instructions from {rel} (follow these for this project):\n{text}\n"));
     }
@@ -4685,6 +4907,298 @@ fn undo_changes(state: State<'_, AppState>, id: String) -> Result<Value, String>
     Ok(json!({"restored": restored, "removed": removed}))
 }
 
+fn share_link_for(base: &str, id: &str) -> String {
+    if base.trim().is_empty() {
+        String::new()
+    } else {
+        format!("{}/s/{}", base.trim_end_matches('/'), id)
+    }
+}
+
+fn remaining_text(expires: u64) -> String {
+    if expires == 0 {
+        return "không hết hạn".to_string();
+    }
+    let now = now_millis();
+    if expires <= now {
+        return "đã hết hạn".to_string();
+    }
+    let mins = (expires - now) / 60_000;
+    if mins < 60 {
+        format!("còn khoảng {} phút", mins.max(1))
+    } else if mins < 24 * 60 {
+        format!("còn khoảng {} giờ", mins / 60)
+    } else {
+        format!("còn khoảng {} ngày", mins / (24 * 60))
+    }
+}
+
+fn share_summary(base: &str, id: &str, title: &str, expires: u64, refresh: u64) -> String {
+    let link = share_link_for(base, id);
+    let mut out = format!("- ID: {id}\n- Tiêu đề: {title}\n- Link chỉ xem: {}", if link.is_empty() { "(máy chủ web đang tắt)" } else { &link });
+    out.push_str(&format!("\n- Hạn dùng: {}", remaining_text(expires)));
+    if refresh > 0 {
+        out.push_str(&format!("\n- Tự tải lại mỗi {refresh} giây"));
+    }
+    if link.starts_with("http://localhost") || link.starts_with("http://127.") {
+        out.push_str("\n- Lưu ý: link đang dùng localhost, chỉ mở được trên máy này. Bật 'Truy cập từ xa' trong Cài đặt để chia sẻ ra điện thoại hoặc mạng khác.");
+    }
+    out
+}
+
+fn tool_share_page(args: &Value) -> String {
+    let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("");
+    let html = args.get("html").and_then(|v| v.as_str()).unwrap_or("");
+    let expires = args.get("expires_in").and_then(|v| v.as_str()).unwrap_or("never");
+    let refresh = args.get("refresh_seconds").and_then(|v| v.as_u64()).unwrap_or(0);
+    match shares::create(title, html, expires, refresh) {
+        Ok(sh) => format!(
+            "Đã tạo trang HTML sống, chỉ xem.\n{}",
+            share_summary(&server::public_base(), &sh.id, &sh.title, sh.expires, sh.refresh_seconds)
+        ),
+        Err(e) => e,
+    }
+}
+
+fn tool_update_share(args: &Value) -> String {
+    let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("");
+    let title = args.get("title").and_then(|v| v.as_str());
+    let html = args.get("html").and_then(|v| v.as_str());
+    let expires = args.get("expires_in").and_then(|v| v.as_str());
+    let refresh = args.get("refresh_seconds").and_then(|v| v.as_u64());
+    match shares::update(id, title, html, expires, refresh) {
+        Ok(sh) => format!(
+            "Đã cập nhật trang chia sẻ (giữ nguyên link cũ).\n{}",
+            share_summary(&server::public_base(), &sh.id, &sh.title, sh.expires, sh.refresh_seconds)
+        ),
+        Err(e) => e,
+    }
+}
+
+fn tool_revoke_share(id: &str) -> String {
+    let id = id.trim();
+    if id.is_empty() {
+        return "LỖI: thiếu id trang chia sẻ.".into();
+    }
+    if shares::revoke(id) {
+        format!("Đã thu hồi trang chia sẻ {id}. Link cũ sẽ báo không tồn tại.")
+    } else {
+        format!("LỖI: không có trang chia sẻ id '{id}'.")
+    }
+}
+
+fn tool_list_shares() -> String {
+    let v = shares::list_json();
+    let items = v.get("shares").and_then(|x| x.as_array()).cloned().unwrap_or_default();
+    if items.is_empty() {
+        return "Chưa có trang chia sẻ nào.".into();
+    }
+    let mut out = String::from("Các trang đã chia sẻ (chỉ xem):\n");
+    for it in items {
+        let id = it.get("id").and_then(|x| x.as_str()).unwrap_or("");
+        let title = it.get("title").and_then(|x| x.as_str()).unwrap_or("");
+        let link = it.get("link").and_then(|x| x.as_str()).unwrap_or("");
+        let expires = it.get("expires").and_then(|x| x.as_u64()).unwrap_or(0);
+        let refresh = it.get("refresh_seconds").and_then(|x| x.as_u64()).unwrap_or(0);
+        out.push_str(&format!(
+            "- [{id}] \"{title}\": {} | hạn dùng: {}{}\n",
+            if link.is_empty() { "(máy chủ web đang tắt)" } else { link },
+            remaining_text(expires),
+            if refresh > 0 { format!(", tự tải lại mỗi {refresh} giây") } else { String::new() }
+        ));
+    }
+    out.trim_end().to_string()
+}
+
+fn tool_create_project(root: &Path, args: &Value) -> String {
+    let template = args.get("template").and_then(|v| v.as_str()).unwrap_or("");
+    let raw_name = args.get("name").and_then(|v| v.as_str()).unwrap_or("");
+    let name = match templates::valid_name(raw_name) {
+        Ok(v) => v,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    let parent_rel = args.get("parent").and_then(|v| v.as_str()).unwrap_or(".").trim();
+    let parent_rel = if parent_rel.is_empty() { "." } else { parent_rel };
+    let parent = match resolve_in_root(root, parent_rel) {
+        Ok(p) => p,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    if !parent.is_dir() {
+        return format!("LỖI: thư mục cha '{parent_rel}' không tồn tại.");
+    }
+    let dest = parent.join(&name);
+    match templates::scaffold(template, &name, &dest) {
+        Ok(files) => {
+            let rel = dest
+                .strip_prefix(root)
+                .map(|p| p.to_string_lossy().replace('\\', "/"))
+                .unwrap_or_else(|_| dest.to_string_lossy().to_string());
+            format!(
+                "Đã tạo dự án '{}' từ mẫu '{}' tại {} ({} tệp):\n{}\nMở thư mục này để làm việc tiếp.",
+                name,
+                template,
+                rel,
+                files.len(),
+                files.iter().map(|f| format!("- {f}")).collect::<Vec<_>>().join("\n")
+            )
+        }
+        Err(e) => {
+            if e.starts_with("LỖI:") { e } else { format!("LỖI: {e}") }
+        }
+    }
+}
+
+fn file_url(p: &Path) -> String {
+    let s = p.to_string_lossy().replace('\\', "/");
+    let mut out = String::from("file:///");
+    for ch in s.chars() {
+        match ch {
+            ' ' => out.push_str("%20"),
+            '#' => out.push_str("%23"),
+            '%' => out.push_str("%25"),
+            '?' => out.push_str("%3F"),
+            _ => out.push(ch),
+        }
+    }
+    out
+}
+
+fn tool_export_pdf(root: &Path, args: &Value) -> String {
+    let path_rel = args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
+    if path_rel.is_empty() {
+        return "LỖI: thiếu path (tệp PDF đầu ra).".into();
+    }
+    if !path_rel.to_lowercase().ends_with(".pdf") {
+        return "LỖI: path phải kết thúc bằng .pdf.".into();
+    }
+    let out = match resolve_for_write(root, path_rel) {
+        Ok(p) => {
+            // Bo tien to verbatim \\?\ vi Chrome khong in PDF duoc voi duong dan nay.
+            let raw = p.to_string_lossy().to_string();
+            let clean = raw.strip_prefix("\\\\?\\").unwrap_or(&raw);
+            PathBuf::from(clean)
+        }
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    let browser = match net::find_browser() {
+        Some(b) => b,
+        None => return "LỖI: không tìm thấy Chrome hoặc Edge để xuất PDF.".into(),
+    };
+    let stamp = now_millis();
+    let mut tmp_html: Option<PathBuf> = None;
+    let source_desc: String;
+    let source: String;
+    if let Some(id) = args.get("share_id").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        let meta = match shares::get_meta(id) {
+            Some(m) => m,
+            None => return format!("LỖI: không có trang chia sẻ id '{id}'."),
+        };
+        if meta.get("expired").and_then(|v| v.as_bool()).unwrap_or(false) {
+            return format!("LỖI: trang chia sẻ '{id}' đã hết hạn.");
+        }
+        source_desc = format!("trang chia sẻ {id}");
+        // Luon dung ban HTML tinh (bo meta refresh) de xuat PDF, ke ca khi may chu web dang tat.
+        if let Some(html) = shares::export_html(id) {
+            let tmp = std::env::temp_dir().join(format!("dyllo-pdf-{stamp}.html"));
+            if let Err(e) = fs::write(&tmp, html.as_bytes()) {
+                return format!("LỖI: không ghi được tệp HTML tạm: {e}");
+            }
+            source = file_url(&tmp);
+            tmp_html = Some(tmp);
+        } else {
+            return format!("LỖI: không đọc được trang chia sẻ '{id}'.");
+        }
+    } else if let Some(html) = args.get("html").and_then(|v| v.as_str()).filter(|s| !s.trim().is_empty()) {
+        let tmp = std::env::temp_dir().join(format!("dyllo-pdf-{stamp}.html"));
+        if let Err(e) = fs::write(&tmp, html.as_bytes()) {
+            return format!("LỖI: không ghi được tệp HTML tạm: {e}");
+        }
+        source = file_url(&tmp);
+        source_desc = "HTML".to_string();
+        tmp_html = Some(tmp);
+    } else if let Some(url) = args.get("url").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| s.starts_with("http://") || s.starts_with("https://")) {
+        source = url.to_string();
+        source_desc = url.to_string();
+    } else {
+        return "LỖI: cần share_id, html hoặc url để xuất PDF.".into();
+    }
+    if let Some(parent) = out.parent() {
+        if let Err(e) = fs::create_dir_all(parent) {
+            if let Some(t) = tmp_html.take() { let _ = fs::remove_file(t); }
+            return format!("LỖI: không tạo được thư mục đầu ra: {e}");
+        }
+    }
+    let _ = fs::remove_file(&out);
+    let profile = std::env::temp_dir().join(format!("dyllo-pdf-profile-{stamp}"));
+    let _ = fs::create_dir_all(&profile);
+    let pdf_arg = format!("--print-to-pdf={}", out.to_string_lossy());
+    let profile_arg = format!("--user-data-dir={}", profile.to_string_lossy());
+    let mut cmd = Command::new(&browser);
+    // Khong dung --virtual-time-budget: tren Chrome 159 co the lam headless treo vo han.
+    cmd.args([
+        "--headless=new",
+        "--disable-gpu",
+        "--no-first-run",
+        "--no-default-browser-check",
+        "--disable-extensions",
+        "--no-pdf-header-footer",
+        "--print-to-pdf-no-header",
+        &profile_arg,
+        &pdf_arg,
+        &source,
+    ])
+    .stdin(Stdio::null())
+    .stdout(Stdio::null())
+    .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            if let Some(t) = tmp_html.take() { let _ = fs::remove_file(t); }
+            let _ = fs::remove_dir_all(&profile);
+            return format!("LỖI: không chạy được trình duyệt để xuất PDF: {e}");
+        }
+    };
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(35);
+    let mut timed_out = false;
+    loop {
+        match child.try_wait() {
+            Ok(Some(_)) => break,
+            Ok(None) => {}
+            Err(_) => break,
+        }
+        if std::time::Instant::now() > deadline {
+            timed_out = true;
+            let _ = child.kill();
+            let _ = child.wait();
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(100));
+    }
+    if let Some(t) = tmp_html.take() { let _ = fs::remove_file(t); }
+    let _ = fs::remove_dir_all(&profile);
+    if timed_out {
+        let _ = fs::remove_file(&out);
+        return "LỖI: trình duyệt xuất PDF quá lâu (quá 35 giây). Hãy thử lại hoặc kiểm tra Chrome/Edge.".into();
+    }
+    let size = fs::metadata(&out).map(|m| m.len()).unwrap_or(0);
+    let valid = size > 200 && fs::read(&out).map(|b| b.starts_with(b"%PDF")).unwrap_or(false);
+    if !valid {
+        let _ = fs::remove_file(&out);
+        return "LỖI: không tạo được PDF. Hãy thử lại hoặc kiểm tra Chrome/Edge.".into();
+    }
+    format!(
+        "Đã xuất PDF.\n- Tệp: {} ({:.1} KB)\n- Nguồn: {}",
+        path_rel,
+        size as f64 / 1024.0,
+        source_desc
+    )
+}
+
 fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
@@ -4838,6 +5352,38 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         "browser_close" => net::browser_close(),
         "use_skill" => tool_use_skill(root, &s("name")),
         "spawn_subagent" => run_subagent(app, state, &load_config(), root, &s("task"), &s("role"), auto_approve),
+        "pc_screenshot" => pc::screenshot(),
+        "pc_mouse_move" => pc::mouse_move(
+            args.get("x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            args.get("y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+        ),
+        "pc_mouse_click" => pc::mouse_click(
+            args.get("x").and_then(|v| v.as_i64()).map(|v| v as i32),
+            args.get("y").and_then(|v| v.as_i64()).map(|v| v as i32),
+            &s("button"),
+            args.get("clicks").and_then(|v| v.as_u64()).unwrap_or(1) as u32,
+        ),
+        "pc_mouse_scroll" => pc::mouse_scroll(
+            &args.get("direction").and_then(|v| v.as_str()).unwrap_or("down"),
+            args.get("amount").and_then(|v| v.as_i64()).unwrap_or(3) as i32,
+        ),
+        "pc_mouse_drag" => pc::mouse_drag(
+            args.get("from_x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            args.get("from_y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            args.get("to_x").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            args.get("to_y").and_then(|v| v.as_i64()).unwrap_or(0) as i32,
+            &s("button"),
+        ),
+        "pc_type" => pc::type_text(&s("text")),
+        "pc_key" => pc::press_keys(&s("keys"), args.get("times").and_then(|v| v.as_u64()).unwrap_or(1) as u32),
+        "list_templates" => templates::list_json().to_string(),
+        "create_project" => tool_create_project(root, args),
+        "publish_github_pages" => github::publish(root, args),
+        "share_page" => tool_share_page(args),
+        "update_share" => tool_update_share(args),
+        "revoke_share" => tool_revoke_share(&s("id")),
+        "list_shares" => tool_list_shares(),
+        "export_pdf" => tool_export_pdf(root, args),
         _ if mcp::is_mcp_tool(name) => mcp::call_tool(name, args),
         _ => format!("LỖI: không có công cụ tên {name}"),
     }
@@ -4888,6 +5434,15 @@ fn filter_subagent_tools(role: &str, all: Value) -> Value {
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
             if n == "spawn_subagent" || n == "ask_user" || n == "update_plan" {
+                return false;
+            }
+            // Agent con khong duoc dieu khien may tinh, dang GitHub Pages hay tao link chia se.
+            if n.starts_with("pc_")
+                || matches!(
+                    n,
+                    "publish_github_pages" | "share_page" | "update_share" | "revoke_share" | "create_project" | "export_pdf"
+                )
+            {
                 return false;
             }
             match allow {
@@ -5010,7 +5565,7 @@ fn run_subagent(app: Option<&AppHandle>, state: &AppState, cfg: &Config, root: &
                     let allow = if name == "delete_path" { false } else { auto_approve };
                     exec_tool_effect(app, state, root, &name, &targs, allow).0
                 };
-                let shot = if name == "browser_screenshot" {
+                let shot = if name == "browser_screenshot" || name == "pc_screenshot" {
                     screenshot_path_from_result(&result).map(|s| s.to_string())
                 } else {
                     None
@@ -5292,7 +5847,7 @@ fn push_screenshot_message(messages: &mut Vec<Value>, path: &str) {
     }
     messages.retain(|m| !is_synthetic_screenshot_msg(m));
     let text = format!(
-        "{SHOT_NOTE_PREFIX} Đây là ảnh chụp màn hình trình duyệt từ browser_screenshot. Hãy nhìn kỹ ảnh này để kiểm tra giao diện, nội dung và vị trí phần tử trước khi làm bước tiếp theo. Ảnh lưu tại: {path}"
+        "{SHOT_NOTE_PREFIX} Đây là ảnh chụp màn hình từ công cụ chụp ảnh của Dyllo (trình duyệt hoặc màn hình máy tính). Hãy nhìn kỹ ảnh này để kiểm tra giao diện, nội dung và vị trí trước khi làm bước tiếp theo. Ảnh lưu tại: {path}"
     );
     let content = json!([
         {"type": "text", "text": text},
@@ -5527,7 +6082,8 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             emit(app.as_ref(), json!({"type": "tool_start", "id": tc_id, "name": name, "args": targs}));
             prepared.push(PreparedCall { tc_id, name, targs, parse_err, pre_ok: false });
         }
-        // Hoi nguoi dung: luon hoi khi xoa tep; lenh nguy hiem bi chan; lenh rui ro hoac ra ngoai du an luon hoi
+        // Hoi nguoi dung: luon hoi khi xoa tep / dieu khien chuot-ban phim / dang GitHub Pages;
+        // lenh nguy hiem bi chan; lenh rui ro hoac ra ngoai du an luon hoi
         // (ke ca khi bat Tu chay lenh); lenh thuong hoi khi chua bat Tu chay lenh.
         for p in prepared.iter_mut() {
             if p.parse_err.is_some() {
@@ -5535,7 +6091,9 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             }
             let is_delete = p.name == "delete_path";
             let is_shell = p.name == "run_command" || p.name == "start_background_command";
-            if !is_delete && !is_shell {
+            let is_pc = p.name.starts_with("pc_") && p.name != "pc_screenshot";
+            let is_pages = p.name == "publish_github_pages";
+            if !is_delete && !is_shell && !is_pc && !is_pages {
                 continue;
             }
             if ctx.stop.load(Ordering::SeqCst) {
@@ -5546,6 +6104,10 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                     "Xoá vĩnh viễn tệp: {}",
                     p.targs.get("path").and_then(|v| v.as_str()).unwrap_or("")
                 )
+            } else if is_pc {
+                pc::describe_action(&p.name, &p.targs)
+            } else if is_pages {
+                github::describe_action(&p.targs)
             } else {
                 p.targs.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string()
             };
@@ -5565,6 +6127,31 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                         }
                     }
                 }
+            } else if is_pc {
+                reason = Some("điều khiển chuột và bàn phím trên màn hình máy tính của bạn".to_string());
+            } else if is_pages {
+                // Kiem tra truoc de khong hoi xac nhan khi thu muc khong the dang.
+                let folder = p.targs.get("folder").and_then(|v| v.as_str()).unwrap_or("").trim();
+                let folder = if folder.is_empty() { "." } else { folder };
+                match resolve_in_root(&root, folder) {
+                    Ok(src) if src.is_dir() && src.join("index.html").is_file() => {
+                        reason = Some("đẩy trang web công khai lên GitHub của bạn".to_string());
+                    }
+                    Ok(src) if src.is_dir() => {
+                        p.parse_err = Some(format!(
+                            "LỖI: thư mục '{folder}' không có tệp index.html. GitHub Pages cần index.html ở gốc thư mục đăng."
+                        ));
+                        continue;
+                    }
+                    Ok(_) => {
+                        p.parse_err = Some(format!("LỖI: '{folder}' không phải là thư mục."));
+                        continue;
+                    }
+                    Err(e) => {
+                        p.parse_err = Some(format!("LỖI: {e}"));
+                        continue;
+                    }
+                }
             }
             if confirm_command(app.as_ref(), &state, &prompt, reason.as_deref()) {
                 p.pre_ok = true;
@@ -5574,6 +6161,16 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             } else if is_delete {
                 p.parse_err = Some(
                     "Người dùng đã từ chối xoá tệp này. Không được xoá bằng cách khác; hãy hỏi người dùng."
+                        .to_string(),
+                );
+            } else if is_pc {
+                p.parse_err = Some(
+                    "Người dùng đã từ chối thao tác điều khiển máy tính này. Không được làm lại khi chưa hỏi người dùng."
+                        .to_string(),
+                );
+            } else if is_pages {
+                p.parse_err = Some(
+                    "Người dùng đã từ chối đăng trang lên GitHub Pages. Không được tự đẩy lên; hãy hỏi người dùng."
                         .to_string(),
                 );
             } else {
@@ -5689,7 +6286,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 }
                 _ => {}
             }
-            if p.name == "browser_screenshot" && ok {
+            if (p.name == "browser_screenshot" || p.name == "pc_screenshot") && ok {
                 if let Some(sp) = screenshot_path_from_result(&result) {
                     shot_paths.push(sp.to_string());
                 }
@@ -5790,6 +6387,46 @@ fn save_settings(state: State<'_, AppState>, base_url: String, api_key: String, 
     cfg.root = current_root(&state).to_string_lossy().to_string();
     save_config(&cfg)?;
     Ok(json!({"base_url": cfg.base_url, "api_key": cfg.api_key, "model": cfg.model, "reasoning": cfg.reasoning, "max_chat_tokens": cfg.max_chat_tokens}))
+}
+
+#[tauri::command]
+fn list_templates() -> Value {
+    templates::list_json()
+}
+
+#[tauri::command]
+fn create_template_project(state: State<'_, AppState>, template: String, name: String, parent: String) -> Result<Value, String> {
+    let _ = state;
+    let parent_raw = parent.trim();
+    if parent_raw.is_empty() {
+        return Err("Chọn thư mục cha cho dự án.".into());
+    }
+    let parent_dir = PathBuf::from(parent_raw)
+        .canonicalize()
+        .map_err(|_| format!("Thư mục cha không tồn tại: {parent_raw}"))?;
+    if !parent_dir.is_dir() {
+        return Err(format!("Không phải là thư mục: {parent_raw}"));
+    }
+    let name = templates::valid_name(&name)?;
+    let dest = parent_dir.join(&name);
+    let files = templates::scaffold(&template, &name, &dest)?;
+    let full = dest.canonicalize().unwrap_or(dest);
+    Ok(json!({
+        "path": full.to_string_lossy(),
+        "name": name,
+        "template": template,
+        "files": files
+    }))
+}
+
+#[tauri::command]
+fn list_shares() -> Value {
+    shares::list_json()
+}
+
+#[tauri::command]
+fn revoke_share(id: String) -> bool {
+    shares::revoke(&id)
 }
 
 #[tauri::command]
@@ -6668,6 +7305,10 @@ pub fn run() {
             answer_confirm,
             answer_question,
             notify_user,
+            list_templates,
+            create_template_project,
+            list_shares,
+            revoke_share,
             list_skills,
             save_skill,
             delete_skill,
