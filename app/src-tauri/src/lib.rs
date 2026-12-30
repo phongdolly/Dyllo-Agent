@@ -19,13 +19,15 @@ mod artifacts;
 mod docread;
 mod github;
 mod mcp;
+mod media;
 mod net;
+mod oauth;
 mod pc;
 mod server;
 mod shares;
 mod templates;
 
-const VERSION: &str = "1.19.2";
+const VERSION: &str = "1.20.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -238,7 +240,7 @@ mod dpapi {
 
 const KEY_PREFIX: &str = "dpapi:";
 
-fn protect_key(plain: &str) -> Result<String, String> {
+pub(crate) fn protect_key(plain: &str) -> Result<String, String> {
     let plain = plain.trim();
     if plain.is_empty() {
         return Ok(String::new());
@@ -255,7 +257,7 @@ fn protect_key(plain: &str) -> Result<String, String> {
     }
 }
 
-fn unprotect_key(stored: &str) -> String {
+pub(crate) fn unprotect_key(stored: &str) -> String {
     let stored = stored.trim();
     if stored.is_empty() {
         return String::new();
@@ -1836,6 +1838,20 @@ fn tools(_root: &Path) -> Value {
         {
             "type": "function",
             "function": {
+                "name": "browser_errors",
+                "description": "Return the page errors collected in the controlled hidden Chrome session: uncaught JavaScript exceptions, console.error messages, browser log errors, failed network requests and HTTP 400+ responses. Use it after browser_navigate/browser_click/browser_type to check whether the page has errors. The app WEB panel also shows the live Chrome view and these errors.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "clear": {"type": "boolean", "description": "Clear the error list after reading (default false)."}
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "use_skill",
                 "description": "Load the full instructions of a skill by name. Call it before doing a task that matches a skill description. With no name, list all skills.",
                 "parameters": {
@@ -2009,7 +2025,7 @@ fn tools(_root: &Path) -> Value {
 
 // Cong cu bo sung: dieu khien may tinh, mau du an, GitHub Pages, trang chia se, xuat PDF.
 fn extra_tools() -> Vec<Value> {
-    vec![
+    let mut v = vec![
         json!({
             "type": "function",
             "function": {
@@ -2220,6 +2236,229 @@ fn extra_tools() -> Vec<Value> {
                 }
             }
         })
+    ];
+    v.extend(app_tools());
+    v.extend(media_tools());
+    v
+}
+
+// Cong cu ung dung: GitHub API, Notion, Slack, Gmail.
+fn app_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "github_api",
+                "description": "Call the GitHub REST API with the GitHub CLI (gh) logged in on this PC (one-click GitHub login in Settings). Use GET to read repos, issues, pull requests, comments, releases, for example endpoint 'user', 'user/repos?sort=updated', 'repos/{owner}/{repo}/issues?state=open', 'repos/{owner}/{repo}/pulls'. Use POST/PATCH/PUT/DELETE to create or change data; the user must confirm first. endpoint is the path after https://api.github.com/ (for example repos/octocat/hello/issues). fields are form fields key=value strings (title, body, state, head, base); body_json is a raw JSON object for complex bodies. Optional jq filters the output.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "method": {"type": "string", "enum": ["GET", "POST", "PATCH", "PUT", "DELETE"], "description": "HTTP method. Default GET."},
+                        "endpoint": {"type": "string", "description": "API path, for example repos/{owner}/{repo}/issues or user."},
+                        "fields": {"type": "object", "description": "Optional form fields as key -> value."},
+                        "body_json": {"type": "string", "description": "Optional raw JSON object body (overrides fields)."},
+                        "jq": {"type": "string", "description": "Optional jq expression to filter output."}
+                    },
+                    "required": ["endpoint"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "notion_search",
+                "description": "Search Notion pages and databases shared with the connected Notion integration. Returns ids, titles and URLs. Use the id with notion_read_page or notion_create_page (parent_id).",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Words to search. Empty lists recent items."},
+                        "limit": {"type": "integer", "description": "Max results, 1 to 50. Default 10."},
+                        "type": {"type": "string", "enum": ["page", "database"], "description": "Optional filter by object type."}
+                    },
+                    "required": []
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "notion_read_page",
+                "description": "Read a Notion page title and its text blocks (paragraphs, headings, lists, code, child pages) by page_id.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "page_id": {"type": "string", "description": "Notion page id from notion_search or a Notion URL."}
+                    },
+                    "required": ["page_id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "notion_create_page",
+                "description": "Create a new Notion page inside an existing Notion page (parent_id). Each line of content becomes a paragraph. The user must confirm before the page is created.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "parent_id": {"type": "string", "description": "Id of the parent Notion page shared with the integration."},
+                        "title": {"type": "string", "description": "Page title."},
+                        "content": {"type": "string", "description": "Plain text content. Each line becomes a paragraph."}
+                    },
+                    "required": ["parent_id", "title"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "slack_list_channels",
+                "description": "List Slack channels the connected bot can see, with channel names and ids. Use the channel name or id with slack_read_messages and slack_post_message.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "limit": {"type": "integer", "description": "Max channels, 1 to 200. Default 50."}
+                    },
+                    "required": []
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "slack_read_messages",
+                "description": "Read recent messages from a Slack channel (name like #general or channel id), oldest first in the result, with sender names.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "channel": {"type": "string", "description": "Channel name (with or without #) or channel id."},
+                        "limit": {"type": "integer", "description": "Number of messages, 1 to 100. Default 20."}
+                    },
+                    "required": ["channel"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "slack_post_message",
+                "description": "Post a text message to a Slack channel as the connected bot. The user must confirm before the message is sent.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "channel": {"type": "string", "description": "Channel name (with or without #) or channel id."},
+                        "text": {"type": "string", "description": "Message text (Slack mrkdwn supported)."}
+                    },
+                    "required": ["channel", "text"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "gmail_search",
+                "description": "Search emails in the connected Gmail account. query uses Gmail search syntax, for example 'from:alice is:unread' or 'subject:invoice newer_than:7d'. Returns ids, subjects, senders, dates and snippets. Use the id with gmail_read.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "query": {"type": "string", "description": "Gmail search query. Empty lists recent emails."},
+                        "limit": {"type": "integer", "description": "Max emails, 1 to 25. Default 8."}
+                    },
+                    "required": []
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "gmail_read",
+                "description": "Read one Gmail email (subject, from, to, date and plain text body) by id from gmail_search.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "id": {"type": "string", "description": "Gmail message id from gmail_search."}
+                    },
+                    "required": ["id"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "gmail_send",
+                "description": "Send a plain text email from the connected Gmail account. The user must confirm before the email is sent.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "to": {"type": "string", "description": "Recipient email address."},
+                        "subject": {"type": "string", "description": "Email subject."},
+                        "body": {"type": "string", "description": "Plain text email body."}
+                    },
+                    "required": ["to", "subject", "body"]
+                }
+            }
+        }),
+    ]
+}
+
+// Cong cu noi dung: giong doc Windows, sua anh, video tu anh.
+fn media_tools() -> Vec<Value> {
+    vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "text_to_speech",
+                "description": "Read text aloud with the Windows built-in voices (System.Speech, supports Vietnamese voices installed on Windows). Without path it speaks on the PC speakers. With path (ending in .wav) it saves an audio file in the working directory instead. Optional voice is an installed voice name.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "text": {"type": "string", "description": "Text to read aloud (max 12000 characters)."},
+                        "voice": {"type": "string", "description": "Optional Windows voice name, for example Microsoft Linh (Vietnamese) or Microsoft David. Empty uses the default voice."},
+                        "path": {"type": "string", "description": "Optional output .wav path relative to the working directory, for example audio/bao-cao.wav. Empty reads on speakers."}
+                    },
+                    "required": ["text"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "edit_image",
+                "description": "Edit an existing image file on this PC (no AI, works offline) and save the result as a new file. Actions: resize (width and/or height, keep aspect if one is 0), crop (x, y, width, height), rotate (angle 90, 180 or 270 clockwise), grayscale. Output must differ from the source image.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Source image path relative to the working directory (png, jpg, jpeg)."},
+                        "output": {"type": "string", "description": "Output image path relative to the working directory, ending in .png or .jpg. Must differ from path."},
+                        "action": {"type": "string", "enum": ["resize", "crop", "rotate", "grayscale"], "description": "Edit action. Default resize."},
+                        "width": {"type": "integer", "description": "resize/crop: width in pixels."},
+                        "height": {"type": "integer", "description": "resize/crop: height in pixels."},
+                        "x": {"type": "integer", "description": "crop: left offset in pixels (default 0)."},
+                        "y": {"type": "integer", "description": "crop: top offset in pixels (default 0)."},
+                        "angle": {"type": "integer", "description": "rotate: 90 (default), 180 or 270 degrees clockwise."}
+                    },
+                    "required": ["path", "output"]
+                }
+            }
+        }),
+        json!({
+            "type": "function",
+            "function": {
+                "name": "create_video",
+                "description": "Make a basic slideshow MP4 video from image files in the working directory using ffmpeg (H.264, 30 fps, images fit into the frame with black bars). Each image is shown for seconds_per_image seconds. Needs ffmpeg installed on the PC.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "images": {"type": "array", "items": {"type": "string"}, "description": "Image paths relative to the working directory, in order (1 to 40 images)."},
+                        "output": {"type": "string", "description": "Output .mp4 path relative to the working directory."},
+                        "seconds_per_image": {"type": "number", "description": "Seconds per image, 1 to 10. Default 3."},
+                        "width": {"type": "integer", "description": "Video width in pixels, 320 to 1920. Default 1280."},
+                        "height": {"type": "integer", "description": "Video height in pixels, 240 to 1080. Default 720."}
+                    },
+                    "required": ["images", "output"]
+                }
+            }
+        }),
     ]
 }
 
@@ -5350,6 +5589,7 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         ),
         "browser_screenshot" => net::browser_screenshot(),
         "browser_close" => net::browser_close(),
+        "browser_errors" => net::browser_errors(args.get("clear").and_then(|v| v.as_bool()).unwrap_or(false)),
         "use_skill" => tool_use_skill(root, &s("name")),
         "spawn_subagent" => run_subagent(app, state, &load_config(), root, &s("task"), &s("role"), auto_approve),
         "pc_screenshot" => pc::screenshot(),
@@ -5384,6 +5624,19 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         "revoke_share" => tool_revoke_share(&s("id")),
         "list_shares" => tool_list_shares(),
         "export_pdf" => tool_export_pdf(root, args),
+        "github_api" => github::api_call(args),
+        "notion_search" => oauth::tool_notion_search(args),
+        "notion_read_page" => oauth::tool_notion_read_page(args),
+        "notion_create_page" => oauth::tool_notion_create_page(args),
+        "slack_list_channels" => oauth::tool_slack_list_channels(args),
+        "slack_read_messages" => oauth::tool_slack_read_messages(args),
+        "slack_post_message" => oauth::tool_slack_post_message(args),
+        "gmail_search" => oauth::tool_gmail_search(args),
+        "gmail_read" => oauth::tool_gmail_read(args),
+        "gmail_send" => oauth::tool_gmail_send(args),
+        "text_to_speech" => media::tool_tts(app, root, args),
+        "edit_image" => media::tool_edit_image(app, root, args),
+        "create_video" => media::tool_create_video(app, root, args),
         _ if mcp::is_mcp_tool(name) => mcp::call_tool(name, args),
         _ => format!("LỖI: không có công cụ tên {name}"),
     }
@@ -5436,11 +5689,23 @@ fn filter_subagent_tools(role: &str, all: Value) -> Value {
             if n == "spawn_subagent" || n == "ask_user" || n == "update_plan" {
                 return false;
             }
-            // Agent con khong duoc dieu khien may tinh, dang GitHub Pages hay tao link chia se.
+            // Agent con khong duoc dieu khien may tinh, dang GitHub Pages, ghi len ung dung ngoai hay tao link chia se.
             if n.starts_with("pc_")
+                || n.starts_with("notion_")
+                || n.starts_with("slack_")
+                || n.starts_with("gmail_")
                 || matches!(
                     n,
-                    "publish_github_pages" | "share_page" | "update_share" | "revoke_share" | "create_project" | "export_pdf"
+                    "github_api"
+                        | "publish_github_pages"
+                        | "share_page"
+                        | "update_share"
+                        | "revoke_share"
+                        | "create_project"
+                        | "export_pdf"
+                        | "create_video"
+                        | "edit_image"
+                        | "text_to_speech"
                 )
             {
                 return false;
@@ -5717,6 +5982,28 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
                 let (existed, before) = capture_file_before(&full);
                 if !existed || before.is_some() {
                     undo_targets.push((full, existed, before));
+                }
+            }
+        }
+        "edit_image" | "create_video" => {
+            let p = targs.get("output").and_then(|v| v.as_str()).unwrap_or("");
+            if !p.trim().is_empty() {
+                if let Ok(full) = resolve_for_write(root, p) {
+                    let (existed, before) = capture_file_before(&full);
+                    if !existed || before.is_some() {
+                        undo_targets.push((full, existed, before));
+                    }
+                }
+            }
+        }
+        "text_to_speech" => {
+            let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if !p.is_empty() {
+                if let Ok(full) = resolve_for_write(root, p) {
+                    let (existed, before) = capture_file_before(&full);
+                    if !existed || before.is_some() {
+                        undo_targets.push((full, existed, before));
+                    }
                 }
             }
         }
@@ -6093,7 +6380,10 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             let is_shell = p.name == "run_command" || p.name == "start_background_command";
             let is_pc = p.name.starts_with("pc_") && p.name != "pc_screenshot";
             let is_pages = p.name == "publish_github_pages";
-            if !is_delete && !is_shell && !is_pc && !is_pages {
+            let is_gh = p.name == "github_api"
+                && p.targs.get("method").and_then(|v| v.as_str()).unwrap_or("GET").trim().to_uppercase() != "GET";
+            let is_app_write = matches!(p.name.as_str(), "notion_create_page" | "slack_post_message" | "gmail_send");
+            if !is_delete && !is_shell && !is_pc && !is_pages && !is_gh && !is_app_write {
                 continue;
             }
             if ctx.stop.load(Ordering::SeqCst) {
@@ -6108,6 +6398,10 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 pc::describe_action(&p.name, &p.targs)
             } else if is_pages {
                 github::describe_action(&p.targs)
+            } else if is_gh {
+                github::describe_api(&p.targs)
+            } else if is_app_write {
+                oauth::describe_write(&p.name, &p.targs)
             } else {
                 p.targs.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string()
             };
@@ -6152,6 +6446,10 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                         continue;
                     }
                 }
+            } else if is_gh {
+                reason = Some("gọi GitHub API có thể thay đổi dữ liệu trên GitHub của bạn".to_string());
+            } else if is_app_write {
+                reason = Some("gửi email / đăng tin nhắn / tạo dữ liệu trên ứng dụng đã kết nối".to_string());
             }
             if confirm_command(app.as_ref(), &state, &prompt, reason.as_deref()) {
                 p.pre_ok = true;
@@ -6171,6 +6469,11 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             } else if is_pages {
                 p.parse_err = Some(
                     "Người dùng đã từ chối đăng trang lên GitHub Pages. Không được tự đẩy lên; hãy hỏi người dùng."
+                        .to_string(),
+                );
+            } else if is_gh || is_app_write {
+                p.parse_err = Some(
+                    "Người dùng đã từ chối thao tác ghi/gửi này. Không được làm lại khi chưa hỏi người dùng."
                         .to_string(),
                 );
             } else {
@@ -6464,6 +6767,59 @@ fn save_mcp_servers(servers: Value) -> Result<Value, String> {
     fs::write(mcp::config_path(), text + "\n").map_err(|e| format!("Không ghi được mcp.json: {e}"))?;
     mcp::reset_all();
     Ok(servers)
+}
+
+#[tauri::command]
+async fn browser_live() -> Value {
+    tauri::async_runtime::spawn_blocking(net::browser_live)
+        .await
+        .unwrap_or_else(|_| json!({"frame": "", "running": false, "title": "", "url": "", "errors": []}))
+}
+
+#[tauri::command]
+fn gh_status() -> Value {
+    github::auth_status()
+}
+
+#[tauri::command]
+async fn gh_login_start() -> Result<Value, String> {
+    tauri::async_runtime::spawn_blocking(github::login_start)
+        .await
+        .map_err(|e| e.to_string())?
+}
+
+#[tauri::command]
+fn oauth_status() -> Value {
+    oauth::status()
+}
+
+#[tauri::command]
+fn oauth_save(key: String, client_id: String, client_secret: String) -> Result<Value, String> {
+    oauth::save_client(&key, &client_id, &client_secret)
+}
+
+#[tauri::command]
+fn oauth_connect(key: String) -> Result<Value, String> {
+    oauth::start(&key)
+}
+
+#[tauri::command]
+fn oauth_disconnect(key: String) -> Result<Value, String> {
+    oauth::disconnect(&key)
+}
+
+#[tauri::command]
+async fn tts_voices() -> Value {
+    tauri::async_runtime::spawn_blocking(media::tts_voices)
+        .await
+        .unwrap_or_else(|_| json!({"ok": false, "voices": [], "error": "Không đọc được danh sách giọng"}))
+}
+
+#[tauri::command]
+async fn tts_speak(text: String, voice: Option<String>) -> Result<(), String> {
+    tauri::async_runtime::spawn_blocking(move || media::tts_speak_to(&text, voice.as_deref().unwrap_or(""), None))
+        .await
+        .map_err(|e| e.to_string())?
 }
 
 #[tauri::command]
@@ -7317,6 +7673,15 @@ pub fn run() {
             test_rule,
             get_mcp_servers,
             save_mcp_servers,
+            browser_live,
+            gh_status,
+            gh_login_start,
+            oauth_status,
+            oauth_save,
+            oauth_connect,
+            oauth_disconnect,
+            tts_voices,
+            tts_speak,
             read_image_file,
             load_chats,
             store_chats,

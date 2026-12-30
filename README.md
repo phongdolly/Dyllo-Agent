@@ -193,14 +193,18 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 - Hiển thị thay đổi tệp, xem trước nội dung tệp, lưu lịch sử trò chuyện
 - Dán ảnh từ bộ nhớ tạm vào tin nhắn, gửi kèm tệp hoặc thư mục
 - Tìm kiếm web, đọc trang web, mở trình duyệt và chụp ảnh xem thử trang web
-- Kỹ năng (skill), công cụ MCP, agent con
+- Kỹ năng (skill), công cụ MCP (stdio hoặc Streamable HTTP qua URL), agent con
+- Xem trực tiếp phiên Chrome ẩn và lỗi trang (JS, console, HTTP 4xx/5xx) trong bảng WEB
+- Đăng nhập GitHub 1 chạm bằng `gh`, gọi GitHub API (đọc repo, issue, PR; ghi luôn hỏi)
+- Kết nối ứng dụng OAuth: Notion, Slack, Gmail (công cụ tìm đọc, gửi/tạo luôn hỏi)
+- Giọng đọc Windows (`text_to_speech`), sửa ảnh cơ bản (`edit_image`), video từ ảnh (`create_video`, cần ffmpeg)
 - Bộ định tuyến tự chọn model theo việc
 - Máy chủ web nội bộ: xem và nhắn việc từ điện thoại hoặc trình duyệt, kể cả khi đóng cửa sổ app
 
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.19.2_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.20.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:

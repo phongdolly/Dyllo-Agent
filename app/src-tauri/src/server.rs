@@ -421,6 +421,12 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
         respond_json(stream, 200, &json!({"ok": true, "app": "Dyllo Agent", "version": VERSION}));
         return;
     }
+    // OAuth callback tu trinh duyet (khong can token; state ngan gon do app tao).
+    if req.method == "GET" && path == "/oauth/callback" {
+        let (code, html) = crate::oauth::handle_callback(&req.query);
+        respond(stream, code, "text/html; charset=utf-8", html.as_bytes());
+        return;
+    }
     let token = served().lock().unwrap().as_ref().map(|s| s.token.clone()).unwrap_or_default();
     let got = req
         .headers

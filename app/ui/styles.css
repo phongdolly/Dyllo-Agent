@@ -826,3 +826,36 @@ svg.gear { stroke-width: 1.8; }
 /* Trang da chia se */
 .share-row { display: flex; align-items: center; gap: 8px; padding: 7px 8px; border: 1px solid var(--line); border-radius: 9px; background: rgba(255,255,255,.025); }
 .share-link { white-space: nowrap; overflow: hidden; text-overflow: ellipsis; max-width: 280px; }
+
+/* Dot 3: xem truc tiep Chrome an, GitHub, OAuth, giong doc */
+.web-live { display: flex; flex-direction: column; gap: 6px; padding-bottom: 10px; margin-bottom: 8px; border-bottom: 1px solid var(--line); flex: none; }
+.web-live-title { flex: 1; font-size: 10.5px; font-weight: 700; letter-spacing: .9px; color: var(--text-3); }
+.web-live-state { font-size: 10.5px; padding: 2px 8px; border-radius: 999px; border: 1px solid var(--line-2); color: var(--text-3); }
+.web-live-state.on { color: #86efac; border-color: rgba(134,239,172,.45); background: rgba(134,239,172,.08); }
+.web-live-box { border: 1px solid var(--line); border-radius: 10px; background: #060a13; min-height: 120px; max-height: 300px; overflow: hidden; display: flex; align-items: center; justify-content: center; }
+.web-live-img { width: 100%; height: auto; max-height: 300px; object-fit: contain; display: block; }
+.web-live-empty { padding: 16px 12px; font-size: 11.5px; color: var(--text-3); text-align: center; line-height: 1.5; }
+.web-live-url { font-size: 10.5px; color: var(--text-3); word-break: break-all; }
+.web-live-errs { max-height: 150px; overflow-y: auto; font-size: 11px; line-height: 1.45; }
+.web-live-noerr { color: var(--text-3); }
+.web-live-errtitle { font-size: 10px; font-weight: 700; letter-spacing: .8px; color: #fca5a5; margin-bottom: 3px; }
+.web-live-err { color: #fecaca; padding: 3px 0; border-top: 1px dashed rgba(248,113,113,.18); word-break: break-word; }
+.web-live-err b { color: #f87171; font-weight: 700; margin-right: 3px; }
+.web-live-errurl { color: var(--text-3); }
+.gh-code { margin-top: 6px; padding: 8px 10px; border: 1px dashed rgba(62,139,255,.45); border-radius: 9px; background: rgba(62,139,255,.07); font-size: 11.5px; line-height: 1.5; color: var(--text-2); }
+.gh-code b { font-family: var(--mono); font-size: 14px; color: #fff; letter-spacing: 1px; }
+.oauth-list { display: flex; flex-direction: column; gap: 8px; }
+.oauth-row { padding: 8px 9px; border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.025); display: flex; flex-direction: column; gap: 6px; }
+.oauth-head { display: flex; align-items: center; gap: 8px; justify-content: space-between; flex-wrap: wrap; }
+.oauth-name { font-size: 12.5px; font-weight: 700; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.oauth-btns { display: flex; gap: 5px; flex-wrap: wrap; }
+.oauth-on { font-size: 10.5px; font-weight: 600; color: #86efac; }
+.oauth-off { font-size: 10.5px; font-weight: 600; color: var(--text-3); }
+.oauth-wait { font-size: 10.5px; font-weight: 600; color: #fcd34d; }
+.oauth-desc { font-size: 10.5px; line-height: 1.5; color: var(--text-3); word-break: break-word; }
+.oauth-cfg { display: flex; flex-direction: column; gap: 6px; }
+.oauth-cfg input { width: 100%; background: #080e1a; border: 1px solid var(--line-2); border-radius: 9px; padding: 7px 9px; font-size: 12px; color: var(--text); }
+.oauth-cfg input:focus { border-color: rgba(62,139,255,.65); outline: none; }
+.oauth-redirect { font-size: 10.5px; color: var(--text-3); line-height: 1.5; word-break: break-all; }
+.oauth-redirect code { font-family: var(--mono); color: var(--accent-2); user-select: text; }
+.oauth-msg { font-size: 10.5px; color: var(--text-3); line-height: 1.5; word-break: break-all; }

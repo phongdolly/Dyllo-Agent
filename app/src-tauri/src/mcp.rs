@@ -1,4 +1,4 @@
-// Dyllo Agent - MCP client (stdio): doc mcp.json, khoi dong server, goi cong cu.
+// Dyllo Agent - MCP client: doc mcp.json, khoi dong server (stdio) hoac goi server tu xa (Streamable HTTP), goi cong cu.
 
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -73,7 +73,9 @@ pub fn load_servers() -> Vec<(String, Value)> {
             if cfg.get("enabled").and_then(|v| v.as_bool()).map(|e| !e).unwrap_or(false) {
                 continue;
             }
-            if cfg.get("command").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false) {
+            let has_command = cfg.get("command").and_then(|v| v.as_str()).map(|s| !s.trim().is_empty()).unwrap_or(false);
+            let has_url = cfg.get("url").and_then(|v| v.as_str()).map(|s| s.trim().starts_with("http")).unwrap_or(false);
+            if has_command || has_url {
                 out.push((name.clone(), cfg.clone()));
             }
         }
@@ -89,6 +91,254 @@ pub fn reset_all() {
         let _ = p.child.wait();
     }
     tool_map().lock().unwrap().clear();
+    remotes().lock().unwrap().clear();
+}
+
+// ---------------------------------------------------------------------------
+// MCP tu xa: Streamable HTTP (JSON-RPC qua POST, ho tro phan hoi SSE)
+// ---------------------------------------------------------------------------
+
+struct Remote {
+    url: String,
+    headers: Vec<(String, String)>,
+    session: String,
+    next_id: u64,
+    tools: Vec<Value>,
+}
+
+static REMOTES: OnceLock<Mutex<HashMap<String, Remote>>> = OnceLock::new();
+
+fn remotes() -> &'static Mutex<HashMap<String, Remote>> {
+    REMOTES.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn is_remote_cfg(cfg: &Value) -> bool {
+    cfg.get("url")
+        .and_then(|v| v.as_str())
+        .map(|s| s.trim().starts_with("http://") || s.trim().starts_with("https://"))
+        .unwrap_or(false)
+}
+
+fn remote_headers(cfg: &Value) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    if let Some(obj) = cfg.get("headers").and_then(|v| v.as_object()) {
+        for (k, v) in obj {
+            let val = match v {
+                Value::String(s) => s.clone(),
+                Value::Null => continue,
+                other => other.to_string(),
+            };
+            if !k.trim().is_empty() {
+                out.push((k.trim().to_string(), val.trim().to_string()));
+            }
+        }
+    }
+    out
+}
+
+// Gui 1 POST JSON-RPC, tra ve (session id, content-type, body).
+fn remote_post(
+    url: &str,
+    headers: &[(String, String)],
+    session: &str,
+    body: &Value,
+    timeout: u64,
+) -> Result<(String, String, String), String> {
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(15))
+        .timeout(Duration::from_secs(timeout))
+        .build();
+    let text_body = serde_json::to_string(body).map_err(|e| e.to_string())?;
+    let mut req = agent
+        .post(url)
+        .set("Content-Type", "application/json")
+        .set("Accept", "application/json, text/event-stream")
+        .set("User-Agent", &format!("Dyllo-Agent/{VERSION}"));
+    for (k, v) in headers {
+        req = req.set(k, v);
+    }
+    if !session.is_empty() {
+        req = req.set("Mcp-Session-Id", session);
+    }
+    let resp = match req.send_string(&text_body) {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, r)) => {
+            let sess = r.header("mcp-session-id").unwrap_or("").to_string();
+            let mut s = String::new();
+            let _ = r.into_reader().take(4000).read_to_string(&mut s);
+            if (200..300).contains(&code) {
+                return Ok((sess, "".into(), s));
+            }
+            return Err(format!(
+                "MCP HTTP {code}: {}",
+                s.chars().take(300).collect::<String>()
+            ));
+        }
+        Err(e) => return Err(format!("không kết nối được MCP HTTP ({url}): {e}")),
+    };
+    let ct = resp.header("content-type").unwrap_or("").to_lowercase();
+    let sess = resp.header("mcp-session-id").unwrap_or("").to_string();
+    let mut s = String::new();
+    let _ = resp.into_reader().take(4_000_000).read_to_string(&mut s);
+    Ok((sess, ct, s))
+}
+
+fn remote_parse_result(ct: &str, body: &str, id: u64) -> Result<Value, String> {
+    let pick = |v: &Value| -> Option<Result<Value, String>> {
+        if v.get("id").and_then(|x| x.as_u64()) == Some(id) {
+            if let Some(err) = v.get("error") {
+                return Some(Err(format!("MCP lỗi: {err}")));
+            }
+            return Some(Ok(v.get("result").cloned().unwrap_or_else(|| json!({}))));
+        }
+        None
+    };
+    let trimmed = body.trim();
+    if ct.contains("text/event-stream") || trimmed.starts_with("event:") || trimmed.starts_with("data:") {
+        let mut joined: Vec<String> = Vec::new();
+        for line in trimmed.lines() {
+            let l = line.trim();
+            if let Some(data) = l.strip_prefix("data:") {
+                let data = data.trim();
+                if data.is_empty() || data == "[DONE]" {
+                    continue;
+                }
+                joined.push(data.to_string());
+                if let Ok(v) = serde_json::from_str::<Value>(data) {
+                    if let Some(r) = pick(&v) {
+                        return r;
+                    }
+                }
+            } else if l.is_empty() && !joined.is_empty() {
+                // Gop cac dong data cua cung mot su kien neu JSON bi tach dong.
+                let all = joined.join("");
+                joined.clear();
+                if let Ok(v) = serde_json::from_str::<Value>(&all) {
+                    if let Some(r) = pick(&v) {
+                        return r;
+                    }
+                }
+            }
+        }
+        if !joined.is_empty() {
+            if let Ok(v) = serde_json::from_str::<Value>(&joined.join("")) {
+                if let Some(r) = pick(&v) {
+                    return r;
+                }
+            }
+        }
+        return Err("MCP HTTP không trả kết quả đúng (SSE rỗng).".into());
+    }
+    if trimmed.is_empty() {
+        return Err("MCP HTTP trả phản hồi rỗng.".into());
+    }
+    let v: Value = serde_json::from_str(trimmed).map_err(|e| format!("MCP HTTP trả dữ liệu không đúng: {e}"))?;
+    match pick(&v) {
+        Some(r) => r,
+        None => Ok(v),
+    }
+}
+
+fn remote_rpc(
+    url: &str,
+    headers: &[(String, String)],
+    session: &str,
+    id: u64,
+    method: &str,
+    params: Value,
+    timeout: u64,
+) -> Result<(String, Value), String> {
+    let body = json!({"jsonrpc": "2.0", "id": id, "method": method, "params": params});
+    let (sess, ct, text) = remote_post(url, headers, session, &body, timeout)?;
+    let res = remote_parse_result(&ct, &text, id)?;
+    Ok((sess, res))
+}
+
+fn remote_notify(
+    url: &str,
+    headers: &[(String, String)],
+    session: &str,
+    method: &str,
+    timeout: u64,
+) -> Result<String, String> {
+    let body = json!({"jsonrpc": "2.0", "method": method});
+    let (sess, _ct, _t) = remote_post(url, headers, session, &body, timeout)?;
+    Ok(sess)
+}
+
+fn ensure_remote(name: &str, cfg: &Value) -> Result<(), String> {
+    let url = cfg.get("url").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if !(url.starts_with("http://") || url.starts_with("https://")) {
+        return Err(format!("MCP server '{name}': url phải bắt đầu bằng http:// hoặc https://"));
+    }
+    let mut headers = remote_headers(cfg);
+    let mut map = remotes().lock().unwrap();
+    if map.get(name).map(|r| r.url == url).unwrap_or(false) {
+        return Ok(());
+    }
+    let init = json!({
+        "protocolVersion": "2025-03-26",
+        "capabilities": {},
+        "clientInfo": {"name": "dyllo-agent", "version": VERSION}
+    });
+    let (mut sess, res) = remote_rpc(&url, &headers, "", 1, "initialize", init, 30)
+        .map_err(|e| format!("MCP server '{name}': {e}"))?;
+    let proto = res
+        .get("protocolVersion")
+        .and_then(|v| v.as_str())
+        .filter(|s| !s.trim().is_empty())
+        .unwrap_or("2025-03-26")
+        .to_string();
+    headers.push(("MCP-Protocol-Version".to_string(), proto));
+    let s2 = remote_notify(&url, &headers, &sess, "notifications/initialized", 15).unwrap_or_default();
+    if !s2.is_empty() {
+        sess = s2;
+    }
+    let (_s3, list) = remote_rpc(&url, &headers, &sess, 2, "tools/list", json!({}), 30)
+        .map_err(|e| format!("MCP server '{name}': {e}"))?;
+    let tools = list.get("tools").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+    map.insert(
+        name.to_string(),
+        Remote { url, headers, session: sess, next_id: 2, tools },
+    );
+    // Ghi chu: danh sach tool cua server tu xa da san sang.
+    Ok(())
+}
+
+fn format_mcp_result(res: &Value) -> String {
+    let mut parts: Vec<String> = Vec::new();
+    if let Some(arr) = res.get("content").and_then(|v| v.as_array()) {
+        for c in arr {
+            match c.get("type").and_then(|v| v.as_str()) {
+                Some("text") => {
+                    if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
+                        parts.push(t.to_string());
+                    }
+                }
+                Some("image") => parts.push("[ảnh từ MCP]".into()),
+                Some("resource") => {
+                    if let Some(t) = c.get("resource").and_then(|r| r.get("text")).and_then(|v| v.as_str()) {
+                        parts.push(t.to_string());
+                    } else {
+                        parts.push("[tài nguyên từ MCP]".into());
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    if parts.is_empty() {
+        parts.push(res.to_string());
+    }
+    let mut text = parts.join("\n");
+    if res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {
+        text = format!("LỖI: {text}");
+    }
+    let chars: Vec<char> = text.chars().collect();
+    if chars.len() > 12000 {
+        text = format!("{}\n... (đã cắt bớt)", chars[..12000].iter().collect::<String>());
+    }
+    text
 }
 
 fn sanitize(name: &str) -> String {
@@ -233,10 +483,16 @@ pub fn tool_definitions() -> Vec<Value> {
     let mut out = Vec::new();
     let mut mapping: HashMap<String, (String, String)> = HashMap::new();
     for (name, cfg) in load_servers() {
-        if let Err(_) = ensure_server(&name, &cfg) {
-            continue;
-        }
-        let tools = {
+        let tools = if is_remote_cfg(&cfg) {
+            if ensure_remote(&name, &cfg).is_err() {
+                continue;
+            }
+            let map = remotes().lock().unwrap();
+            map.get(&name).map(|r| r.tools.clone()).unwrap_or_default()
+        } else {
+            if ensure_server(&name, &cfg).is_err() {
+                continue;
+            }
             let mut map = procs().lock().unwrap();
             match map.get_mut(&name) {
                 Some(p) => p.tools.clone(),
@@ -283,47 +539,43 @@ pub fn call_tool(name: &str, args: &Value) -> String {
             }
         }
     };
+    let cfg = load_servers()
+        .into_iter()
+        .find(|(n, _)| n == &server)
+        .map(|(_, c)| c)
+        .unwrap_or(Value::Null);
+    if is_remote_cfg(&cfg) {
+        if let Err(e) = ensure_remote(&server, &cfg) {
+            return format!("LỖI: {e}");
+        }
+        let (url, headers, session, id) = {
+            let mut map = remotes().lock().unwrap();
+            let r = match map.get_mut(&server) {
+                Some(r) => r,
+                None => return format!("LỖI: MCP server '{server}' chưa sẵn sàng"),
+            };
+            r.next_id += 1;
+            (r.url.clone(), r.headers.clone(), r.session.clone(), r.next_id)
+        };
+        return match remote_rpc(&url, &headers, &session, id, "tools/call", json!({"name": tool, "arguments": args}), 120) {
+            Ok((sess, res)) => {
+                if !sess.is_empty() {
+                    if let Some(r) = remotes().lock().unwrap().get_mut(&server) {
+                        r.session = sess;
+                    }
+                }
+                format_mcp_result(&res)
+            }
+            Err(e) => format!("LỖI: {e}"),
+        };
+    }
     let mut map = procs().lock().unwrap();
     let proc_ = match map.get_mut(&server) {
         Some(p) => p,
         None => return format!("LỖI: MCP server '{server}' chưa chạy"),
     };
     match request(proc_, "tools/call", json!({"name": tool, "arguments": args}), 120) {
-        Ok(res) => {
-            let mut parts: Vec<String> = Vec::new();
-            if let Some(arr) = res.get("content").and_then(|v| v.as_array()) {
-                for c in arr {
-                    match c.get("type").and_then(|v| v.as_str()) {
-                        Some("text") => {
-                            if let Some(t) = c.get("text").and_then(|v| v.as_str()) {
-                                parts.push(t.to_string());
-                            }
-                        }
-                        Some("image") => parts.push("[ảnh từ MCP]".into()),
-                        Some("resource") => {
-                            if let Some(t) = c.get("resource").and_then(|r| r.get("text")).and_then(|v| v.as_str()) {
-                                parts.push(t.to_string());
-                            } else {
-                                parts.push("[tài nguyên từ MCP]".into());
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            if parts.is_empty() {
-                parts.push(res.to_string());
-            }
-            let mut text = parts.join("\n");
-            if res.get("isError").and_then(|v| v.as_bool()).unwrap_or(false) {
-                text = format!("LỖI: {text}");
-            }
-            let chars: Vec<char> = text.chars().collect();
-            if chars.len() > 12000 {
-                text = format!("{}\n... (đã cắt bớt)", chars[..12000].iter().collect::<String>());
-            }
-            text
-        }
+        Ok(res) => format_mcp_result(&res),
         Err(e) => format!("LỖI: {e}"),
     }
 }

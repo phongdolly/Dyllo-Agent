@@ -1,9 +1,11 @@
-// Dyllo Agent - dang trang web tinh len GitHub Pages bang GitHub CLI (gh).
-use serde_json::Value;
+// Dyllo Agent - GitHub: dang trang web tinh len GitHub Pages, dang nhap 1 cham va goi API bang GitHub CLI (gh).
+use serde_json::{json, Value};
 use std::fs;
+use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
 static TMP_SEQ: AtomicU64 = AtomicU64::new(1);
@@ -319,4 +321,291 @@ pub fn describe_action(args: &Value) -> String {
     } else {
         format!("Đăng thư mục '{folder}' lên GitHub Pages, kho '{repo}'")
     }
+}
+
+// ---------------------------------------------------------------------------
+// Dang nhap GitHub 1 cham (gh auth login --web)
+// ---------------------------------------------------------------------------
+
+struct GhLoginState {
+    running: bool,
+    code: String,
+    output: String,
+    error: String,
+}
+
+fn gh_state() -> &'static Mutex<GhLoginState> {
+    static S: OnceLock<Mutex<GhLoginState>> = OnceLock::new();
+    S.get_or_init(|| {
+        Mutex::new(GhLoginState {
+            running: false,
+            code: String::new(),
+            output: String::new(),
+            error: String::new(),
+        })
+    })
+}
+
+fn gh_installed() -> bool {
+    run_capture("gh", &["--version"], None, 10).is_ok()
+}
+
+fn extract_code(text: &str) -> String {
+    let low = text.to_lowercase();
+    let key = "one-time code";
+    if let Some(i) = low.find(key) {
+        let rest = &text[i + key.len()..];
+        let rest = rest.trim_start().trim_start_matches(':').trim_start();
+        let token: String = rest
+            .chars()
+            .take_while(|c| c.is_ascii_alphanumeric() || *c == '-')
+            .collect();
+        if token.len() >= 4 {
+            return token;
+        }
+    }
+    String::new()
+}
+
+fn append_gh_output(chunk: &str) {
+    let mut st = gh_state().lock().unwrap_or_else(|e| e.into_inner());
+    st.output.push_str(chunk);
+    if st.output.chars().count() > 6000 {
+        st.output = st.output.chars().rev().take(4000).collect::<Vec<_>>().into_iter().rev().collect();
+    }
+    if st.code.is_empty() {
+        let c = extract_code(&st.output);
+        if !c.is_empty() {
+            st.code = c;
+        }
+    }
+}
+
+fn spawn_gh_reader<R: Read + Send + 'static>(reader: R) -> std::thread::JoinHandle<String> {
+    std::thread::spawn(move || {
+        let mut r = std::io::BufReader::new(reader);
+        let mut all = String::new();
+        let mut buf = [0u8; 512];
+        loop {
+            match r.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    let s = String::from_utf8_lossy(&buf[..n]).to_string();
+                    all.push_str(&s);
+                    append_gh_output(&s);
+                }
+                Err(_) => break,
+            }
+        }
+        all
+    })
+}
+
+fn finish_login_worker(mut child: Child) {
+    let t_out = child.stdout.take().map(spawn_gh_reader);
+    let t_err = child.stderr.take().map(spawn_gh_reader);
+    let status = child.wait();
+    let out_s = t_out.and_then(|h| h.join().ok()).unwrap_or_default();
+    let err_s = t_err.and_then(|h| h.join().ok()).unwrap_or_default();
+    let mut st = gh_state().lock().unwrap_or_else(|e| e.into_inner());
+    st.running = false;
+    if st.code.is_empty() {
+        let c = extract_code(&format!("{out_s}\n{err_s}"));
+        if !c.is_empty() {
+            st.code = c;
+        }
+    }
+    let ok = status.map(|s| s.success()).unwrap_or(false);
+    if ok {
+        st.error.clear();
+    } else {
+        let base = if err_s.trim().is_empty() { &out_s } else { &err_s };
+        let line = first_line(base);
+        st.error = if line.is_empty() {
+            "Đăng nhập chưa xong hoặc mã đã hết hạn. Bấm Đăng nhập GitHub để thử lại.".to_string()
+        } else {
+            format!("Đăng nhập chưa xong: {line}")
+        };
+    }
+}
+
+pub fn login_start() -> Result<Value, String> {
+    if !gh_installed() {
+        return Err("Chưa cài GitHub CLI (gh). Tải tại https://cli.github.com rồi mở lại Dyllo Agent.".into());
+    }
+    {
+        let mut st = gh_state().lock().unwrap_or_else(|e| e.into_inner());
+        if st.running {
+            return Ok(json!({"started": true, "running": true, "code": st.code.clone()}));
+        }
+        *st = GhLoginState { running: true, code: String::new(), output: String::new(), error: String::new() };
+    }
+    let mut cmd = Command::new("gh");
+    cmd.args(["auth", "login", "--web", "--git-protocol", "https", "--hostname", "github.com"])
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped());
+    no_window(&mut cmd);
+    let mut child = match cmd.spawn() {
+        Ok(c) => c,
+        Err(e) => {
+            let mut st = gh_state().lock().unwrap_or_else(|e| e.into_inner());
+            st.running = false;
+            st.error = format!("Không chạy được gh: {e}");
+            return Err(format!("Không chạy được gh: {e}"));
+        }
+    };
+    // Gui san vai dong Enter de gh mo trinh duyet va nhan cac cau hoi mac dinh.
+    if let Some(mut stdin) = child.stdin.take() {
+        let _ = std::io::Write::write_all(&mut stdin, b"\n\n\n");
+        drop(stdin);
+    }
+    std::thread::spawn(move || finish_login_worker(child));
+    let st = gh_state().lock().unwrap_or_else(|e| e.into_inner());
+    Ok(json!({"started": true, "running": st.running, "code": st.code.clone()}))
+}
+
+pub fn auth_status() -> Value {
+    if !gh_installed() {
+        let st = gh_state().lock().unwrap_or_else(|e| e.into_inner());
+        return json!({
+            "installed": false,
+            "logged_in": false,
+            "user": "",
+            "running": st.running,
+            "code": st.code.clone(),
+            "error": String::new()
+        });
+    }
+    let logged_in = run_capture("gh", &["auth", "status"], None, 20)
+        .map(|(ok, _, _)| ok)
+        .unwrap_or(false);
+    let user = if logged_in {
+        run_capture("gh", &["api", "user", "--jq", ".login"], None, 20)
+            .ok()
+            .and_then(|(ok, out, _)| if ok { Some(out.trim().to_string()) } else { None })
+            .unwrap_or_default()
+    } else {
+        String::new()
+    };
+    let st = gh_state().lock().unwrap_or_else(|e| e.into_inner());
+    json!({
+        "installed": true,
+        "logged_in": logged_in,
+        "user": user,
+        "running": st.running,
+        "code": st.code.clone(),
+        "error": if logged_in { String::new() } else { st.error.clone() }
+    })
+}
+
+// ---------------------------------------------------------------------------
+// Goi GitHub API bang gh api (doc: GET; ghi: POST/PATCH/PUT/DELETE - luon hoi)
+// ---------------------------------------------------------------------------
+
+pub fn api_call(args: &Value) -> String {
+    let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("GET").trim().to_uppercase();
+    if !matches!(method.as_str(), "GET" | "POST" | "PATCH" | "PUT" | "DELETE") {
+        return "LỖI: method phải là GET, POST, PATCH, PUT hoặc DELETE.".into();
+    }
+    let endpoint = args
+        .get("endpoint")
+        .and_then(|v| v.as_str())
+        .unwrap_or("")
+        .trim()
+        .trim_start_matches('/')
+        .to_string();
+    if endpoint.is_empty() {
+        return "LỖI: thiếu endpoint (ví dụ: repos/{owner}/{repo}/issues hoặc user).".into();
+    }
+    let ok_chars = endpoint
+        .chars()
+        .all(|c| c.is_ascii_alphanumeric() || matches!(c, '/' | '_' | '-' | '.' | ':' | '{' | '}' | '?' | '=' | '&' | ',' | '+' | '%'));
+    if endpoint.len() > 400 || endpoint.starts_with('-') || !ok_chars {
+        return "LỖI: endpoint không hợp lệ. Ví dụ hợp lệ: repos/{owner}/{repo}/issues, repos/{owner}/{repo}/pulls, user.".into();
+    }
+    if !gh_installed() {
+        return "LỖI: chưa cài GitHub CLI (gh). Hãy cài từ https://cli.github.com rồi thử lại.".into();
+    }
+    let auth_ok = run_capture("gh", &["auth", "status"], None, 20)
+        .map(|(ok, _, _)| ok)
+        .unwrap_or(false);
+    if !auth_ok {
+        return "LỖI: chưa đăng nhập GitHub. Mở Cài đặt > GitHub (ĐĂNG NHẬP 1 CHẠM) và bấm Đăng nhập GitHub.".into();
+    }
+    let mut cmd_args: Vec<String> = vec!["api".into(), "--method".into(), method.clone(), endpoint.clone()];
+    if let Some(jq) = args.get("jq").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        cmd_args.push("--jq".into());
+        cmd_args.push(jq.chars().take(300).collect());
+    }
+    let mut tmp_input: Option<PathBuf> = None;
+    let body_json = args.get("body_json").and_then(|v| v.as_str()).map(|s| s.trim()).filter(|s| !s.is_empty());
+    if let Some(bj) = body_json {
+        if serde_json::from_str::<Value>(bj).is_err() {
+            return "LỖI: body_json không phải JSON hợp lệ.".into();
+        }
+        let p = std::env::temp_dir().join(format!(
+            "dyllo-gh-{}-{}.json",
+            std::process::id(),
+            TMP_SEQ.fetch_add(1, Ordering::SeqCst)
+        ));
+        if let Err(e) = fs::write(&p, bj) {
+            return format!("LỖI: không ghi được tệp tạm: {e}");
+        }
+        cmd_args.push("--input".into());
+        cmd_args.push(p.to_string_lossy().to_string());
+        tmp_input = Some(p);
+    } else if let Some(fields) = args.get("fields").and_then(|v| v.as_object()) {
+        if fields.len() > 20 {
+            return "LỖI: tối đa 20 trường trong fields.".into();
+        }
+        for (k, v) in fields {
+            if k.is_empty() || k.len() > 80 || k.starts_with('-') {
+                return "LỖI: tên trường trong fields không hợp lệ.".into();
+            }
+            let val = match v {
+                Value::String(s) => s.clone(),
+                Value::Null => continue,
+                other => other.to_string(),
+            };
+            cmd_args.push("-f".into());
+            cmd_args.push(format!("{k}={val}"));
+        }
+    }
+    let arg_refs: Vec<&str> = cmd_args.iter().map(|s| s.as_str()).collect();
+    let res = run_capture("gh", &arg_refs, None, 60);
+    if let Some(p) = tmp_input {
+        let _ = fs::remove_file(p);
+    }
+    match res {
+        Ok((ok, out, err)) => {
+            let mut text = if out.trim().is_empty() {
+                if err.trim().is_empty() { "(GitHub không trả nội dung)".to_string() } else { err.trim().to_string() }
+            } else if !ok && !err.trim().is_empty() {
+                format!("{}\n{}", out.trim(), err.trim())
+            } else {
+                out.trim().to_string()
+            };
+            let chars: Vec<char> = text.chars().collect();
+            if chars.len() > 9000 {
+                text = format!(
+                    "{}... (đã cắt bớt, tổng {} ký tự)",
+                    chars[..9000].iter().collect::<String>(),
+                    chars.len()
+                );
+            }
+            if ok {
+                text
+            } else {
+                format!("LỖI: GitHub API thất bại: {text}")
+            }
+        }
+        Err(e) => format!("LỖI: {e}"),
+    }
+}
+
+pub fn describe_api(args: &Value) -> String {
+    let method = args.get("method").and_then(|v| v.as_str()).unwrap_or("GET").trim().to_uppercase();
+    let endpoint = args.get("endpoint").and_then(|v| v.as_str()).unwrap_or("").trim().trim_start_matches('/');
+    format!("Gọi GitHub API: {method} {endpoint} (có thể tạo hoặc sửa dữ liệu trên GitHub của bạn)")
 }

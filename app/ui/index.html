@@ -449,15 +449,43 @@
       </div>
       <div class="mcp-form">
         <input id="mcp-name" type="text" placeholder="Tên server (vd: github)" spellcheck="false" autocomplete="off">
-        <input id="mcp-command" type="text" placeholder="Lệnh (vd: npx)" spellcheck="false" autocomplete="off">
+        <input id="mcp-command" type="text" placeholder="Lệnh (vd: npx) — cho server stdio" spellcheck="false" autocomplete="off">
         <textarea id="mcp-args" rows="2" placeholder="Tham số, mỗi dòng một tham số&#10;vd: -y&#10;@modelcontextprotocol/server-github" spellcheck="false"></textarea>
         <textarea id="mcp-env" rows="2" placeholder="Biến môi trường, mỗi dòng KEY=VALUE&#10;vd: GITHUB_PERSONAL_ACCESS_TOKEN=..." spellcheck="false"></textarea>
+        <input id="mcp-url" type="text" placeholder="Hoặc URL server MCP từ xa (Streamable HTTP), vd: https://mcp.example.com/mcp" spellcheck="false" autocomplete="off">
+        <textarea id="mcp-headers" rows="2" placeholder="Header cho server từ xa, mỗi dòng KEY=VALUE&#10;vd: Authorization=Bearer ..." spellcheck="false"></textarea>
         <div class="web-actions">
           <button class="btn ghost sm" id="mcp-save" type="button">Thêm / cập nhật server</button>
           <span id="mcp-msg" class="mcp-msg"></span>
         </div>
       </div>
-      <small>Bật/tắt ngay ở danh sách trên (tự lưu). Các mẫu cần Node.js (npx). GitHub cần token trong biến <b>GITHUB_PERSONAL_ACCESS_TOKEN</b>. Tệp cấu hình: <b>mcp.json</b>.</small>
+      <small>Bật/tắt ngay ở danh sách trên (tự lưu). Server stdio dùng Lệnh + Tham số (mẫu cần Node.js/npx). Server từ xa dùng URL (Streamable HTTP, có thể kèm Header như Authorization). Tệp cấu hình: <b>mcp.json</b>.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">GITHUB (ĐĂNG NHẬP 1 CHẠM)</div>
+      <div id="gh-status" class="web-row web-dim">Chưa kiểm tra.</div>
+      <div class="web-actions">
+        <button class="btn ghost sm" id="gh-login" type="button">Đăng nhập GitHub</button>
+        <button class="btn ghost sm" id="gh-refresh" type="button">Kiểm tra lại</button>
+      </div>
+      <div id="gh-code" class="gh-code hidden"></div>
+      <small>Dùng GitHub CLI (gh) có sẵn trên máy. Bấm Đăng nhập, nhập mã 1 lần trên trang GitHub vừa mở. Sau đó agent dùng công cụ <b>github_api</b> để xem repo, issue, pull request; thao tác ghi luôn hỏi lại. Máy chưa có gh thì cài từ cli.github.com.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">KẾT NỐI ỨNG DỤNG (OAUTH)</div>
+      <div id="oauth-list" class="oauth-list">Đang đọc…</div>
+      <div id="oauth-redirect" class="oauth-redirect"></div>
+      <div id="oauth-msg" class="oauth-msg"></div>
+      <small>Bạn tự tạo ứng dụng OAuth ở trang của từng dịch vụ rồi dán Client ID / Client Secret (Secret được mã hoá bằng Windows DPAPI). Redirect URI ở trên phải được thêm vào ứng dụng OAuth. Token lưu trên máy, tự làm mới khi hết hạn. Công cụ ghi/gửi (tạo trang, đăng tin, gửi email) luôn hỏi xác nhận.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">GIỌNG ĐỌC WINDOWS</div>
+      <div class="key-row">
+        <select id="tts-voice" class="mini-select"></select>
+        <button class="btn ghost sm" id="tts-refresh" type="button">Tải giọng</button>
+        <button class="btn ghost sm" id="tts-test" type="button">Đọc thử</button>
+      </div>
+      <small>Agent đọc văn bản bằng công cụ <b>text_to_speech</b> (đọc trên loa hoặc xuất tệp .wav). Chọn giọng tiếng Việt nếu máy đã cài (Windows Settings &gt; Time &amp; Language &gt; Speech).</small>
     </div>
     <div class="web-box">
       <div class="web-title">TỰ CHẠY &amp; CẬP NHẬT</div>

@@ -71,6 +71,7 @@ const TOOL_META = {
   browser_scroll: { label: 'Cuộn trang', cls: 'i-cyan', icon: SVG.globe },
   browser_screenshot: { label: 'Chụp trang web', cls: 'i-pink', icon: SVG.image },
   browser_close: { label: 'Đóng Chrome', cls: 'i-blue', icon: SVG.globe },
+  browser_errors: { label: 'Lỗi trang web', cls: 'i-pink', icon: SVG.globe },
   pc_screenshot: { label: 'Chụp màn hình', cls: 'i-pink', icon: SVG.image },
   pc_mouse_move: { label: 'Di chuột', cls: 'i-blue', icon: SVG.edit },
   pc_mouse_click: { label: 'Bấm chuột', cls: 'i-amber', icon: SVG.edit },
@@ -86,6 +87,19 @@ const TOOL_META = {
   revoke_share: { label: 'Thu hồi trang chia sẻ', cls: 'i-pink', icon: SVG.x },
   list_shares: { label: 'Danh sách trang chia sẻ', cls: 'i-blue', icon: SVG.list },
   export_pdf: { label: 'Xuất PDF', cls: 'i-pink', icon: SVG.fileText },
+  github_api: { label: 'GitHub API', cls: 'i-blue', icon: SVG.globe },
+  notion_search: { label: 'Tìm Notion', cls: 'i-purple', icon: SVG.search },
+  notion_read_page: { label: 'Đọc trang Notion', cls: 'i-purple', icon: SVG.fileText },
+  notion_create_page: { label: 'Tạo trang Notion', cls: 'i-green', icon: SVG.edit },
+  slack_list_channels: { label: 'Kênh Slack', cls: 'i-cyan', icon: SVG.list },
+  slack_read_messages: { label: 'Đọc tin Slack', cls: 'i-cyan', icon: SVG.fileText },
+  slack_post_message: { label: 'Gửi tin Slack', cls: 'i-green', icon: SVG.edit },
+  gmail_search: { label: 'Tìm email', cls: 'i-pink', icon: SVG.search },
+  gmail_read: { label: 'Đọc email', cls: 'i-pink', icon: SVG.fileText },
+  gmail_send: { label: 'Gửi email', cls: 'i-green', icon: SVG.edit },
+  text_to_speech: { label: 'Đọc giọng nói', cls: 'i-purple', icon: SVG.sparkle },
+  edit_image: { label: 'Sửa ảnh', cls: 'i-pink', icon: SVG.image },
+  create_video: { label: 'Tạo video', cls: 'i-amber', icon: SVG.image },
   use_skill: { label: 'Dùng kỹ năng', cls: 'i-purple', icon: SVG.sparkle },
   spawn_subagent: { label: 'Agent con', cls: 'i-green', icon: SVG.sparkle },
   start_background_command: { label: 'Chạy nền', cls: 'i-cyan', icon: SVG.run },
@@ -909,7 +923,15 @@ function normalizeWebUrl(u) {
 function renderWebPreview() {
   const body = $('#panel-body');
   const url = normalizeWebUrl(ui.webUrl || '');
+  liveLastErrKey = '';
   body.innerHTML = '<div class="web-preview">' +
+    '<div class="web-live">' +
+      '<div class="web-bar"><span class="web-live-title">CHROME ẨN · XEM TRỰC TIẾP</span>' +
+      '<span id="web-live-state" class="web-live-state">Chưa mở</span></div>' +
+      '<div id="web-live-box" class="web-live-box"><div class="web-live-empty">Chưa có phiên Chrome ẩn. Khi Dyllo Agent gọi browser_navigate, trang sẽ hiện trực tiếp ở đây.</div></div>' +
+      '<div id="web-live-url" class="web-live-url"></div>' +
+      '<div id="web-live-errs" class="web-live-errs"><div class="web-live-noerr">Không có lỗi trang.</div></div>' +
+    '</div>' +
     '<div class="web-bar">' +
       '<input id="web-url" type="text" placeholder="http://127.0.0.1:3000" spellcheck="false" autocomplete="off" value="' + esc(url) + '">' +
       '<button class="btn primary sm" type="button" data-act="web-go">Mở</button>' +
@@ -919,6 +941,68 @@ function renderWebPreview() {
       ? '<iframe class="web-frame" src="' + esc(url) + '" title="Xem trước trang web"></iframe>'
       : '<div class="changes-empty">Nhập địa chỉ trang web đang chạy (ví dụ http://127.0.0.1:3000) rồi bấm Mở.<br>Khi Dyllo Agent gọi browser_preview, trang sẽ tự hiện ở đây.</div>') +
     '</div>';
+}
+let liveTimer = null;
+let liveBusy = false;
+let liveLastErrKey = '';
+function liveErrKind(k) {
+  return ({ exception: 'Lỗi JS', console: 'console.error', log: 'Log', http: 'HTTP', network: 'Mạng' })[k] || 'Lỗi';
+}
+function stopLivePoll() {
+  if (liveTimer) { clearInterval(liveTimer); liveTimer = null; }
+}
+function ensureLivePoll() {
+  stopLivePoll();
+  pollLive();
+  liveTimer = setInterval(pollLive, 1500);
+}
+async function pollLive() {
+  if (liveBusy) return;
+  if (!ui.panel || ui.tab !== 'web') { stopLivePoll(); return; }
+  const ov = $('#settings-overlay');
+  if (ov && !ov.classList.contains('hidden')) return;
+  liveBusy = true;
+  try {
+    const r = await invoke('browser_live');
+    if (!ui.panel || ui.tab !== 'web') return;
+    const box = $('#web-live-box');
+    const st = $('#web-live-state');
+    const u = $('#web-live-url');
+    const errs = $('#web-live-errs');
+    if (!box) return;
+    if (r && r.running && r.frame) {
+      let img = box.querySelector('img');
+      if (!img) {
+        box.innerHTML = '';
+        img = document.createElement('img');
+        img.className = 'web-live-img';
+        img.alt = 'Chrome ẩn';
+        box.appendChild(img);
+      }
+      img.src = r.frame;
+      if (st) { st.textContent = 'Đang chạy'; st.className = 'web-live-state on'; }
+      if (u) u.textContent = (r.title ? r.title + ' — ' : '') + (r.url || '');
+    } else {
+      if (box.querySelector('img')) {
+        box.innerHTML = '<div class="web-live-empty">Chưa có phiên Chrome ẩn. Khi Dyllo Agent gọi browser_navigate, trang sẽ hiện trực tiếp ở đây.</div>';
+      }
+      if (st) { st.textContent = 'Chưa mở'; st.className = 'web-live-state'; }
+      if (u) u.textContent = '';
+    }
+    const list = (r && Array.isArray(r.errors)) ? r.errors : [];
+    const key = JSON.stringify(list);
+    if (key !== liveLastErrKey && errs) {
+      liveLastErrKey = key;
+      if (!list.length) {
+        errs.innerHTML = '<div class="web-live-noerr">Không có lỗi trang.</div>';
+      } else {
+        errs.innerHTML = '<div class="web-live-errtitle">LỖI TRÊN TRANG (' + list.length + ')</div>' + list.map((e) =>
+          '<div class="web-live-err"><b>' + esc(liveErrKind(e.kind)) + '</b> ' + esc(e.text || '') +
+          (e.url ? ' <span class="web-live-errurl">' + esc(e.url) + '</span>' : '') + '</div>').join('');
+      }
+    }
+  } catch (e) {}
+  finally { liveBusy = false; }
 }
 function openWebTab(url) {
   ui.webUrl = normalizeWebUrl(url);
@@ -931,16 +1015,20 @@ function openWebTab(url) {
   renderPanel();
 }
 function renderPanel() {
-  if (!ui.panel) return;
+  if (!ui.panel) { stopLivePoll(); return; }
   $$('.ptab').forEach((t) => t.classList.toggle('active', t.dataset.tab === ui.tab));
   if (ui.tab === 'web') {
     renderWebPreview();
-  } else if (ui.tab === 'changes') {
-    renderChanges();
-  } else if (previewPath) {
-    renderPreview();
+    ensureLivePoll();
   } else {
-    renderTree();
+    stopLivePoll();
+    if (ui.tab === 'changes') {
+      renderChanges();
+    } else if (previewPath) {
+      renderPreview();
+    } else {
+      renderTree();
+    }
   }
 }
 
@@ -1241,6 +1329,18 @@ const MCP_PRESETS = {
 };
 function mcpArgsText(args) { return (Array.isArray(args) ? args : []).map((a) => String(a)).join('\n'); }
 function mcpEnvText(env) { return Object.keys(env || {}).map((k) => k + '=' + String(env[k] == null ? '' : env[k])).join('\n'); }
+function mcpKvText(obj) { return Object.keys(obj || {}).map((k) => k + '=' + String(obj[k] == null ? '' : obj[k])).join('\n'); }
+function parseKvLines(text) {
+  const out = {};
+  for (const line of String(text || '').split(/\r?\n/)) {
+    const t = line.trim();
+    if (!t) continue;
+    const i = t.indexOf('=');
+    if (i <= 0) continue;
+    out[t.slice(0, i).trim()] = t.slice(i + 1).trim();
+  }
+  return out;
+}
 function renderMcpList() {
   const box = $('#mcp-list');
   if (!box) return;
@@ -1254,7 +1354,7 @@ function renderMcpList() {
   for (const name of names) {
     const cfg = mcpServers[name];
     const off = !!cfg.disabled;
-    const cmd = [cfg.command || ''].concat(Array.isArray(cfg.args) ? cfg.args : []).join(' ');
+    const cmd = cfg.url ? ('HTTP · ' + cfg.url) : [cfg.command || ''].concat(Array.isArray(cfg.args) ? cfg.args : []).join(' ');
     html += '<div class="mcp-row' + (off ? ' off' : '') + '">' +
       '<input type="checkbox" data-mcp-toggle="' + esc(name) + '" title="Bật/tắt server" ' + (off ? '' : 'checked') + '>' +
       '<div class="mcp-info"><div class="mcp-name">' + esc(name) + (off ? '<span class="mcp-off-tag">đang tắt</span>' : '') + '</div>' +
@@ -1271,6 +1371,10 @@ function fillMcpForm(name, cfg) {
   $('#mcp-command').value = cfg.command || '';
   $('#mcp-args').value = mcpArgsText(cfg.args);
   $('#mcp-env').value = mcpEnvText(cfg.env);
+  const u = $('#mcp-url');
+  if (u) u.value = cfg.url || '';
+  const h = $('#mcp-headers');
+  if (h) h.value = mcpKvText(cfg.headers);
   const msg = $('#mcp-msg');
   if (msg) msg.textContent = name ? 'Đang sửa "' + name + '" — bấm “Thêm / cập nhật server” để lưu.' : '';
 }
@@ -1297,19 +1401,15 @@ async function persistMcp(successMsg) {
 function readMcpForm() {
   const name = ($('#mcp-name').value || '').trim();
   const command = ($('#mcp-command').value || '').trim();
+  const url = (($('#mcp-url') || {}).value || '').trim();
   if (!name) return { err: 'Nhập tên server MCP.' };
   if (!/^[A-Za-z0-9_-]{1,40}$/.test(name)) return { err: 'Tên chỉ dùng chữ, số, dấu _ hoặc - (tối đa 40 ký tự).' };
-  if (!command) return { err: 'Nhập lệnh chạy server (ví dụ npx).' };
+  if (!command && !url) return { err: 'Nhập lệnh chạy server (ví dụ npx) hoặc URL server MCP từ xa.' };
+  if (url && !/^https?:\/\//i.test(url)) return { err: 'URL server MCP phải bắt đầu bằng http:// hoặc https://.' };
   const args = ($('#mcp-args').value || '').split(/\r?\n/).map((x) => x.trim()).filter(Boolean);
-  const env = {};
-  for (const line of ($('#mcp-env').value || '').split(/\r?\n/)) {
-    const t = line.trim();
-    if (!t) continue;
-    const i = t.indexOf('=');
-    if (i <= 0) continue;
-    env[t.slice(0, i).trim()] = t.slice(i + 1).trim();
-  }
-  return { name, cfg: { command, args, env } };
+  const env = parseKvLines($('#mcp-env').value);
+  const headers = parseKvLines(($('#mcp-headers') || {}).value);
+  return { name, cfg: { command: url ? '' : command, args: url ? [] : args, env: url ? {} : env, url, headers: url ? headers : {} } };
 }
 function fillSettingsForm() {
   $('#set-base').value = settings.base_url || '';
@@ -1329,6 +1429,9 @@ function openSettings() {
   $('#settings-overlay').classList.remove('hidden');
   refreshWebInfo();
   loadMcp();
+  loadGithub();
+  loadOauth();
+  loadTtsVoices();
   resetSkillForm();
   resetRuleForm();
   loadShares();
@@ -1350,6 +1453,8 @@ function openSettings() {
 }
 function closeSettings() {
   $('#settings-overlay').classList.add('hidden');
+  stopGhPoll();
+  stopOauthPoll();
 }
 
 async function fetchModelsInSettings() {
@@ -1531,6 +1636,169 @@ function renderShares() {
       '<button class="btn ghost sm danger" type="button" data-share-revoke="' + esc(s.id) + '">Thu hồi</button></div>';
   });
   box.innerHTML = h;
+}
+
+/* ------------------------------------------------------------------ */
+/* GitHub 1 cham, OAuth, giong doc (trong Cai dat)                   */
+/* ------------------------------------------------------------------ */
+let ghInfo = null;
+async function loadGithub() {
+  const st = $('#gh-status');
+  if (!st) return;
+  st.className = 'web-row web-dim';
+  st.textContent = 'Đang kiểm tra…';
+  try {
+    ghInfo = await invoke('gh_status');
+  } catch (e) {
+    ghInfo = null;
+    st.className = 'web-row web-bad';
+    st.textContent = 'Không kiểm tra được GitHub CLI: ' + String(e && e.message ? e.message : e);
+    return;
+  }
+  renderGithub();
+}
+function renderGithub() {
+  const st = $('#gh-status');
+  if (!st || !ghInfo) return;
+  const codeBox = $('#gh-code');
+  const btn = $('#gh-login');
+  if (!ghInfo.installed) {
+    st.className = 'web-row web-bad';
+    st.textContent = 'Chưa cài GitHub CLI (gh). Tải tại cli.github.com rồi mở lại app.';
+    if (btn) btn.disabled = true;
+    if (codeBox) codeBox.classList.add('hidden');
+    return;
+  }
+  if (btn) btn.disabled = !!ghInfo.running;
+  if (ghInfo.logged_in) {
+    st.className = 'web-row web-ok';
+    st.textContent = 'Đã đăng nhập GitHub' + (ghInfo.user ? ' · ' + ghInfo.user : '') + '. Công cụ github_api đã sẵn sàng.';
+    if (codeBox) codeBox.classList.add('hidden');
+    return;
+  }
+  if (ghInfo.running) {
+    st.className = 'web-row web-dim';
+    st.textContent = 'Đang chờ bạn đăng nhập trên trang GitHub…';
+    if (codeBox) {
+      codeBox.classList.remove('hidden');
+      codeBox.innerHTML = ghInfo.code
+        ? 'Mã đăng nhập 1 lần: <b>' + esc(ghInfo.code) + '</b><br>Nhập mã này trên trang GitHub vừa mở (hoặc bấm Đăng nhập GitHub để mở lại trang).'
+        : 'Đang mở trang GitHub…';
+    }
+    return;
+  }
+  st.className = 'web-row web-bad';
+  st.textContent = ghInfo.error ? ghInfo.error : 'Chưa đăng nhập GitHub.';
+  if (codeBox) codeBox.classList.add('hidden');
+}
+let ghPollTimer = null;
+function stopGhPoll() { if (ghPollTimer) { clearInterval(ghPollTimer); ghPollTimer = null; } }
+function startGhPoll() {
+  stopGhPoll();
+  let n = 0;
+  ghPollTimer = setInterval(async () => {
+    n++;
+    const ov = $('#settings-overlay');
+    if ((ov && ov.classList.contains('hidden')) || n > 150) { stopGhPoll(); return; }
+    try {
+      ghInfo = await invoke('gh_status');
+      renderGithub();
+      if (ghInfo.logged_in) {
+        stopGhPoll();
+        toast('Đã đăng nhập GitHub' + (ghInfo.user ? ' · ' + ghInfo.user : ''));
+      } else if (!ghInfo.running && n > 3) {
+        stopGhPoll();
+      }
+    } catch (e) {}
+  }, 2000);
+}
+
+let oauthState = { providers: [], redirect_uri: '' };
+let oauthPollTimer = null;
+function stopOauthPoll() { if (oauthPollTimer) { clearInterval(oauthPollTimer); oauthPollTimer = null; } }
+function startOauthPoll() {
+  stopOauthPoll();
+  let n = 0;
+  oauthPollTimer = setInterval(async () => {
+    n++;
+    const ov = $('#settings-overlay');
+    if ((ov && ov.classList.contains('hidden')) || n > 120) { stopOauthPoll(); return; }
+    const before = (oauthState.providers || []).filter((p) => p.connected).map((p) => p.key).join(',');
+    try {
+      const r = await invoke('oauth_status');
+      oauthState = r || oauthState;
+      renderOauth();
+      const newly = (oauthState.providers || []).filter((p) => p.connected && before.split(',').indexOf(p.key) < 0);
+      if (newly.length) toast('Đã kết nối ' + newly.map((p) => p.label).join(', '));
+      if (!(oauthState.providers || []).some((p) => p.waiting)) stopOauthPoll();
+    } catch (e) {}
+  }, 2500);
+}
+async function loadOauth() {
+  const box = $('#oauth-list');
+  if (!box) return;
+  try {
+    const r = await invoke('oauth_status');
+    oauthState = (r && Array.isArray(r.providers)) ? r : { providers: [], redirect_uri: '' };
+  } catch (e) {
+    box.innerHTML = '<div class="mini-empty bad">Lỗi đọc kết nối ứng dụng: ' + esc(String(e && e.message ? e.message : e)) + '</div>';
+    return;
+  }
+  renderOauth();
+  if ((oauthState.providers || []).some((p) => p.waiting)) startOauthPoll();
+}
+function renderOauth() {
+  const box = $('#oauth-list');
+  if (!box) return;
+  const red = $('#oauth-redirect');
+  if (red) {
+    red.innerHTML = oauthState.redirect_uri
+      ? 'Redirect URI cần thêm vào ứng dụng OAuth: <code>' + esc(oauthState.redirect_uri) + '</code>'
+      : '';
+  }
+  let h = '';
+  for (const p of (oauthState.providers || [])) {
+    const st = p.connected
+      ? '<span class="oauth-on">Đã kết nối' + (p.label_account ? ' · ' + esc(p.label_account) : '') + '</span>'
+      : (p.waiting ? '<span class="oauth-wait">Đang chờ đăng nhập…</span>' : '<span class="oauth-off">Chưa kết nối</span>');
+    h += '<div class="oauth-row">' +
+      '<div class="oauth-head"><div class="oauth-name">' + esc(p.label) + ' ' + st + '</div>' +
+      '<div class="oauth-btns">' +
+        '<button class="btn ghost sm" type="button" data-oauth-cfg="' + esc(p.key) + '">Cấu hình</button>' +
+        '<button class="btn ghost sm" type="button" data-oauth-connect="' + esc(p.key) + '">' + (p.connected ? 'Kết nối lại' : 'Kết nối') + '</button>' +
+        (p.connected ? '<button class="btn ghost sm danger" type="button" data-oauth-disc="' + esc(p.key) + '">Ngắt</button>' : '') +
+      '</div></div>' +
+      '<div class="oauth-desc">' + esc(p.hint || '') + '</div>' +
+      '<div class="oauth-cfg hidden">' +
+        '<input type="text" data-oauth-cid="' + esc(p.key) + '" placeholder="Client ID" spellcheck="false" autocomplete="off" value="' + esc(p.client_id || '') + '">' +
+        '<input type="password" data-oauth-sec="' + esc(p.key) + '" placeholder="' + (p.has_secret ? 'Client Secret (đã lưu — để trống nếu không đổi)' : 'Client Secret') + '" spellcheck="false" autocomplete="off">' +
+        '<button class="btn ghost sm" type="button" data-oauth-save="' + esc(p.key) + '">Lưu Client ID / Secret</button>' +
+      '</div></div>';
+  }
+  box.innerHTML = h || '<div class="mini-empty">Không có ứng dụng OAuth nào.</div>';
+}
+
+let ttsVoices = [];
+async function loadTtsVoices() {
+  const sel = $('#tts-voice');
+  if (!sel) return;
+  let saved = '';
+  try { saved = localStorage.getItem('dyllo-tts-voice') || ''; } catch (e) {}
+  sel.innerHTML = '<option value="">Giọng mặc định</option>';
+  let r = null;
+  try { r = await invoke('tts_voices'); } catch (e) {}
+  ttsVoices = (r && Array.isArray(r.voices)) ? r.voices : [];
+  for (const v of ttsVoices) {
+    const o = document.createElement('option');
+    o.value = v.name || '';
+    o.textContent = (v.name || '') + (v.culture ? ' (' + v.culture + ')' : '');
+    sel.appendChild(o);
+  }
+  if (saved && ttsVoices.some((v) => v.name === saved)) sel.value = saved;
+  else {
+    const vi = ttsVoices.find((v) => String(v.culture || '').toLowerCase().indexOf('vi') === 0);
+    if (vi) sel.value = vi.name;
+  }
 }
 
 /* ------------------------------------------------------------------ */
@@ -2809,12 +3077,104 @@ function bindUi() {
       }
     };
   });
+  /* GitHub 1 cham */
+  const ghLogin = $('#gh-login');
+  if (ghLogin) ghLogin.onclick = async () => {
+    ghLogin.disabled = true;
+    try {
+      const r = await invoke('gh_login_start');
+      ghInfo = Object.assign({}, ghInfo || {}, { installed: true, logged_in: false, running: true, code: (r && r.code) || '', error: '' });
+      renderGithub();
+      toast('Đã mở trang đăng nhập GitHub. Nhập mã 1 lần (nếu có) để hoàn tất.');
+      setTimeout(loadGithub, 1200);
+      startGhPoll();
+    } catch (e) {
+      ghLogin.disabled = false;
+      toast(String(e && e.message ? e.message : e), 4500);
+    }
+  };
+  const ghRefresh = $('#gh-refresh');
+  if (ghRefresh) ghRefresh.onclick = () => loadGithub();
+  /* OAuth */
+  const oauthList = $('#oauth-list');
+  if (oauthList) oauthList.onclick = async (e) => {
+    const msg = $('#oauth-msg');
+    const cfgBtn = e.target.closest('[data-oauth-cfg]');
+    if (cfgBtn) {
+      const row = cfgBtn.closest('.oauth-row');
+      const form = row && row.querySelector('.oauth-cfg');
+      if (form) form.classList.toggle('hidden');
+      return;
+    }
+    const saveBtn = e.target.closest('[data-oauth-save]');
+    if (saveBtn) {
+      const key = saveBtn.dataset.oauthSave;
+      const row = saveBtn.closest('.oauth-row');
+      const cidEl = row && row.querySelector('[data-oauth-cid]');
+      const secEl = row && row.querySelector('[data-oauth-sec]');
+      const cid = cidEl ? String(cidEl.value || '').trim() : '';
+      const sec = secEl ? String(secEl.value || '').trim() : '';
+      saveBtn.disabled = true;
+      try {
+        const r = await invoke('oauth_save', { key, clientId: cid, clientSecret: sec });
+        oauthState = r || oauthState;
+        renderOauth();
+        toast('Đã lưu Client ID / Secret');
+      } catch (err) {
+        saveBtn.disabled = false;
+        toast(String(err && err.message ? err.message : err), 4000);
+      }
+      return;
+    }
+    const connBtn = e.target.closest('[data-oauth-connect]');
+    if (connBtn) {
+      const key = connBtn.dataset.oauthConnect;
+      try {
+        const r = await invoke('oauth_connect', { key });
+        if (msg) msg.textContent = r && r.url ? 'Nếu trình duyệt không tự mở, dùng link đăng nhập: ' + r.url : '';
+        toast('Đã mở trang đăng nhập trong trình duyệt. Hoàn tất rồi quay lại đây.');
+        await loadOauth();
+        startOauthPoll();
+      } catch (err) {
+        toast(String(err && err.message ? err.message : err), 4500);
+      }
+      return;
+    }
+    const discBtn = e.target.closest('[data-oauth-disc]');
+    if (discBtn) {
+      const key = discBtn.dataset.oauthDisc;
+      try {
+        const r = await invoke('oauth_disconnect', { key });
+        oauthState = r || oauthState;
+        renderOauth();
+        if (msg) msg.textContent = '';
+        toast('Đã ngắt kết nối ứng dụng');
+      } catch (err) {
+        toast(String(err && err.message ? err.message : err), 4000);
+      }
+    }
+  };
+  /* Giong doc Windows */
+  const ttsRefresh = $('#tts-refresh');
+  if (ttsRefresh) ttsRefresh.onclick = () => loadTtsVoices();
+  const ttsVoice = $('#tts-voice');
+  if (ttsVoice) ttsVoice.onchange = (e) => { try { localStorage.setItem('dyllo-tts-voice', e.target.value || ''); } catch (err) {} };
+  const ttsTest = $('#tts-test');
+  if (ttsTest) ttsTest.onclick = async () => {
+    ttsTest.disabled = true;
+    try {
+      await invoke('tts_speak', { text: 'Xin chào, đây là giọng đọc của Dyllo Agent.', voice: (ttsVoice && ttsVoice.value) || null });
+    } catch (err) {
+      toast('Không đọc được: ' + String(err && err.message ? err.message : err), 4500);
+    }
+    ttsTest.disabled = false;
+  };
   $('#mcp-save').onclick = async () => {
     if (!mcpLoaded) { toast('Chưa đọc được cấu hình MCP. Đóng rồi mở lại Cài đặt.', 3200); return; }
     const r = readMcpForm();
     if (r.err) { toast(r.err, 3200); return; }
     const prev = mcpServers[r.name] || {};
-    const cfg = { command: r.cfg.command, args: r.cfg.args, env: r.cfg.env };
+    const cfg = { command: r.cfg.command, args: r.cfg.args, env: r.cfg.env, url: r.cfg.url, headers: r.cfg.headers };
     if (prev.disabled) cfg.disabled = true;
     mcpServers[r.name] = cfg;
     renderMcpList();

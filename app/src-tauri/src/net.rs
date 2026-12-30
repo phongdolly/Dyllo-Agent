@@ -530,7 +530,7 @@ fn ws_rand_bytes(n: usize) -> Vec<u8> {
     out
 }
 
-fn b64_std(data: &[u8]) -> String {
+pub(crate) fn b64_std(data: &[u8]) -> String {
     const T: &[u8; 64] = b"ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/";
     let mut out = String::with_capacity((data.len() + 2) / 3 * 4);
     for chunk in data.chunks(3) {
@@ -545,7 +545,7 @@ fn b64_std(data: &[u8]) -> String {
     out
 }
 
-fn b64_std_decode(s: &str) -> Vec<u8> {
+pub(crate) fn b64_std_decode(s: &str) -> Vec<u8> {
     let mut out = Vec::new();
     let mut buf: u32 = 0;
     let mut bits: u32 = 0;
@@ -719,6 +719,109 @@ struct Cdp {
 }
 
 static CDP_SESSION: OnceLock<Mutex<Option<Cdp>>> = OnceLock::new();
+static PAGE_ERRORS: OnceLock<Mutex<Vec<Value>>> = OnceLock::new();
+
+fn page_errors() -> &'static Mutex<Vec<Value>> {
+    PAGE_ERRORS.get_or_init(|| Mutex::new(Vec::new()))
+}
+
+fn push_page_error(kind: &str, text: &str, url: &str) {
+    let text = cut_chars(text.trim(), 400);
+    if text.is_empty() {
+        return;
+    }
+    let mut list = page_errors().lock().unwrap_or_else(|e| e.into_inner());
+    if list.iter().any(|e| {
+        e.get("kind").and_then(|v| v.as_str()) == Some(kind)
+            && e.get("text").and_then(|v| v.as_str()) == Some(text.as_str())
+    }) {
+        return;
+    }
+    let at = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0);
+    list.push(json!({"kind": kind, "text": text, "url": cut_chars(url, 200), "at": at}));
+    let len = list.len();
+    if len > 40 {
+        list.drain(0..len - 40);
+    }
+}
+
+fn handle_cdp_event(method: &str, p: Value) {
+    match method {
+        "Runtime.exceptionThrown" => {
+            let d = p.get("exceptionDetails").cloned().unwrap_or_else(|| json!({}));
+            let text = d
+                .pointer("/exception/description")
+                .and_then(|x| x.as_str())
+                .or_else(|| d.get("text").and_then(|x| x.as_str()))
+                .unwrap_or("");
+            let url = d.get("url").and_then(|x| x.as_str()).unwrap_or("");
+            push_page_error("exception", text, url);
+        }
+        "Runtime.consoleAPICalled" => {
+            let ty = p.get("type").and_then(|x| x.as_str()).unwrap_or("");
+            if ty == "error" || ty == "assert" {
+                let text = p
+                    .get("args")
+                    .and_then(|x| x.as_array())
+                    .map(|arr| {
+                        arr.iter()
+                            .map(|a| {
+                                a.get("value")
+                                    .filter(|v| !v.is_null())
+                                    .map(|v| match v {
+                                        Value::String(s) => s.clone(),
+                                        other => other.to_string(),
+                                    })
+                                    .or_else(|| a.get("description").and_then(|v| v.as_str()).map(|s| s.to_string()))
+                                    .unwrap_or_default()
+                            })
+                            .collect::<Vec<_>>()
+                            .join(" ")
+                    })
+                    .unwrap_or_default();
+                push_page_error("console", &text, "");
+            }
+        }
+        "Log.entryAdded" => {
+            let e = p.get("entry").cloned().unwrap_or_else(|| json!({}));
+            if e.get("level").and_then(|x| x.as_str()) == Some("error") {
+                let text = e.get("text").and_then(|x| x.as_str()).unwrap_or("");
+                let url = e.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                push_page_error("log", text, url);
+            }
+        }
+        "Network.responseReceived" => {
+            let r = p.get("response").cloned().unwrap_or_else(|| json!({}));
+            let status = r.get("status").and_then(|x| x.as_i64()).unwrap_or(0);
+            if status >= 400 {
+                let url = r.get("url").and_then(|x| x.as_str()).unwrap_or("");
+                let st = r.get("statusText").and_then(|x| x.as_str()).unwrap_or("");
+                let kind = if status >= 500 { "http" } else { "http" };
+                push_page_error(kind, &format!("HTTP {status} {st}"), url);
+            }
+        }
+        "Network.loadingFailed" => {
+            if p.get("canceled").and_then(|x| x.as_bool()).unwrap_or(false) {
+                return;
+            }
+            let err = p.get("errorText").and_then(|x| x.as_str()).unwrap_or("");
+            if !err.is_empty() && err != "net::ERR_ABORTED" {
+                push_page_error("network", err, "");
+            }
+        }
+        _ => {}
+    }
+}
+
+fn enable_domains(c: &mut Cdp) {
+    let _ = c.call("Page.enable", json!({}));
+    let _ = c.call("Runtime.enable", json!({}));
+    let _ = c.call("Log.enable", json!({}));
+    let _ = c.call("Network.enable", json!({}));
+}
 
 fn cdp_slot() -> &'static Mutex<Option<Cdp>> {
     CDP_SESSION.get_or_init(|| Mutex::new(None))
@@ -750,6 +853,9 @@ impl Cdp {
                     return Err(format!("Chrome báo lỗi khi {method}: {m}"));
                 }
                 return Ok(v.get("result").cloned().unwrap_or_else(|| json!({})));
+            }
+            if let Some(method) = v.get("method").and_then(|x| x.as_str()) {
+                handle_cdp_event(method, v.get("params").cloned().unwrap_or_else(|| json!({})));
             }
         }
     }
@@ -801,6 +907,7 @@ fn is_transport_error(e: &str) -> bool {
 pub fn browser_session_close() {
     let mut slot = lock_cdp();
     close_slot(&mut slot);
+    page_errors().lock().unwrap_or_else(|e| e.into_inner()).clear();
 }
 
 fn browser_free_port() -> Result<u16, String> {
@@ -833,7 +940,8 @@ fn cdp_launch(url: &str, width: u32, height: u32) -> Result<Cdp, String> {
         &format!("--user-data-dir={}", profile.display()),
         &format!("--window-size={width},{height}"),
     ]);
-    cmd.arg(url);
+    // Mo about:blank truoc, bat theo doi loi/network xong moi mo URL that de khong mat loi ban dau.
+    cmd.arg("about:blank");
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     #[cfg(windows)]
     {
@@ -879,11 +987,15 @@ fn cdp_launch(url: &str, width: u32, height: u32) -> Result<Cdp, String> {
         width,
         height,
     };
-    let _ = cdp.call("Page.enable", json!({}));
+    page_errors().lock().unwrap_or_else(|e| e.into_inner()).clear();
+    enable_domains(&mut cdp);
     let _ = cdp.call(
         "Emulation.setDeviceMetricsOverride",
         json!({"width": width, "height": height, "deviceScaleFactor": 1, "mobile": false}),
     );
+    if let Err(e) = cdp.call("Page.navigate", json!({"url": url})) {
+        let _ = e;
+    }
     thread::sleep(Duration::from_millis(350));
     wait_page_ready(&mut cdp, Duration::from_secs(20));
     Ok(cdp)
@@ -1007,6 +1119,7 @@ fn follow_new_tab(c: &mut Cdp) -> bool {
             let old = std::mem::replace(&mut c.ws, ws);
             drop(old);
             c.target_ws = u;
+            enable_domains(c);
             return true;
         }
     }
@@ -1283,4 +1396,77 @@ pub fn browser_screenshot() -> String {
 pub fn browser_close() -> String {
     browser_session_close();
     "Đã đóng phiên Chrome ẩn.".to_string()
+}
+
+pub fn browser_errors(clear: bool) -> String {
+    let list = {
+        let mut g = page_errors().lock().unwrap_or_else(|e| e.into_inner());
+        if clear {
+            std::mem::take(&mut *g)
+        } else {
+            g.clone()
+        }
+    };
+    if list.is_empty() {
+        return "Không có lỗi trang nào được ghi nhận trong phiên Chrome ẩn.".to_string();
+    }
+    let mut out = format!("Có {} lỗi trên trang (Chrome ẩn):", list.len());
+    for e in list {
+        let kind = match e.get("kind").and_then(|v| v.as_str()).unwrap_or("") {
+            "exception" => "Lỗi JS",
+            "console" => "console.error",
+            "log" => "Log",
+            "http" => "HTTP",
+            "network" => "Mạng",
+            _ => "Lỗi",
+        };
+        let text = e.get("text").and_then(|v| v.as_str()).unwrap_or("");
+        let url = e.get("url").and_then(|v| v.as_str()).unwrap_or("");
+        out.push_str(&format!(
+            "\n- [{}] {}{}",
+            kind,
+            text,
+            if url.is_empty() { String::new() } else { format!(" ({url})") }
+        ));
+    }
+    out
+}
+
+// Anh xem truc tiep phien Chrome an cho bang WEB trong app (khong ghi dia).
+pub fn browser_live() -> Value {
+    let (frame, running, title, url) = {
+        let mut slot = lock_cdp();
+        drop_if_dead(&mut slot);
+        match slot.as_mut() {
+            Some(c) => {
+                let r = c.call(
+                    "Page.captureScreenshot",
+                    json!({"format": "jpeg", "quality": 55, "fromSurface": true, "captureBeyondViewport": false}),
+                );
+                match r {
+                    Ok(v) => {
+                        let data = v.get("data").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let info = eval_js(c, "({t: document.title || '', u: location.href})").unwrap_or_else(|_| json!({}));
+                        let t = info.get("t").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        let u = info.get("u").and_then(|x| x.as_str()).unwrap_or("").to_string();
+                        (
+                            if data.is_empty() { String::new() } else { format!("data:image/jpeg;base64,{data}") },
+                            true,
+                            t,
+                            u,
+                        )
+                    }
+                    Err(e) => {
+                        if is_transport_error(&e) {
+                            close_slot(&mut slot);
+                        }
+                        (String::new(), false, String::new(), String::new())
+                    }
+                }
+            }
+            None => (String::new(), false, String::new(), String::new()),
+        }
+    };
+    let errors = page_errors().lock().unwrap_or_else(|e| e.into_inner()).clone();
+    json!({"frame": frame, "running": running, "title": title, "url": url, "errors": errors})
 }
