@@ -510,9 +510,8 @@ pub fn type_text(text: &str) -> String {
                 }
             }
             typed += 1;
-            if typed % 24 == 0 {
-                thread::sleep(Duration::from_millis(8));
-            }
+            // Notepad / EVKey tren Windows 11 lam sai chu khi nhan qua nhanh; nghi ngan giua cac ky tu.
+            thread::sleep(Duration::from_millis(10));
         }
         format!("Đã gõ {} ký tự.", typed)
     }

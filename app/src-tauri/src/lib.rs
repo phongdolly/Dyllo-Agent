@@ -25,7 +25,7 @@ mod server;
 mod shares;
 mod templates;
 
-const VERSION: &str = "1.19.1";
+const VERSION: &str = "1.19.2";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
