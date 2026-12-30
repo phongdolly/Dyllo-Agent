@@ -219,6 +219,8 @@ function toolLabel(name) {
     run_checks: 'Chạy kiểm tra', review_changes: 'Xem lại thay đổi',
     run_command: 'Chạy lệnh', web_search: 'Tìm web', fetch_url: 'Đọc trang web',
     browser_preview: 'Xem thử trang web', browser_open: 'Mở trình duyệt', use_skill: 'Dùng kỹ năng',
+    browser_navigate: 'Mở trang (Chrome)', browser_click: 'Bấm trên trang', browser_type: 'Gõ trên trang',
+    browser_scroll: 'Cuộn trang', browser_screenshot: 'Chụp trang web', browser_close: 'Đóng Chrome',
     spawn_subagent: 'Agent con',
     start_background_command: 'Chạy nền', read_background_output: 'Đọc output nền',
     list_background_commands: 'Lệnh nền', stop_background_command: 'Dừng lệnh nền',
@@ -239,7 +241,10 @@ function toolArg(name, args) {
   if (name === 'move_path') return (args.path || '') + ' → ' + (args.new_path || '');
   if (name === 'delete_path') return args.path || '';
   if (name === 'web_search') return args.query || '';
-  if (name === 'fetch_url' || name === 'browser_preview' || name === 'browser_open') return args.url || '';
+  if (name === 'fetch_url' || name === 'browser_preview' || name === 'browser_open' || name === 'browser_navigate') return args.url || '';
+  if (name === 'browser_click') return args.selector || args.text || '';
+  if (name === 'browser_type') return (args.selector ? args.selector + ' · ' : '') + String(args.text || '').slice(0, 40) + (args.press_enter ? ' · Enter' : '');
+  if (name === 'browser_scroll') return String(args.direction || 'down') + ' · ' + String(args.amount || 600) + 'px';
   if (name === 'spawn_subagent') return args.task || '';
   if (name === 'use_skill') return args.name || '';
   if (name === 'send_background_input') return (args.id || '') + ' · ' + String(args.input || '').slice(0, 40);

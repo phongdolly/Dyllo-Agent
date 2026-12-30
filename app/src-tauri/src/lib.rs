@@ -19,7 +19,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.16.0";
+const VERSION: &str = "1.17.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -1143,6 +1143,85 @@ fn tools(_root: &Path) -> Value {
         {
             "type": "function",
             "function": {
+                "name": "browser_navigate",
+                "description": "Open a URL in a hidden Chrome/Edge controlled by Dyllo (reuses the same browser session). Use this for interactive web checks: navigate, then click/type/scroll one action per turn and call browser_screenshot to see the page. Do not call browser_click, browser_type, browser_scroll or browser_screenshot in the same turn as browser_navigate.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "url": {"type": "string", "description": "Page URL starting with http:// or https://, for example http://127.0.0.1:3000"},
+                        "width": {"type": "integer", "description": "Viewport width in pixels. Optional; default 1280."},
+                        "height": {"type": "integer", "description": "Viewport height in pixels. Optional; default 800."}
+                    },
+                    "required": ["url"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_click",
+                "description": "Click an element in the controlled Chrome browser by CSS selector or by visible text on a button/link. Call browser_navigate first. Do one action per turn, then call browser_screenshot to see the result. If a click opens a new tab, the session switches to that tab.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "selector": {"type": "string", "description": "CSS selector of the element to click, for example #login or button.submit. Optional if text is given."},
+                        "text": {"type": "string", "description": "Visible text of a button or link to click, for example Đăng nhập or Next. Optional if selector is given."}
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_type",
+                "description": "Type text into an input, textarea or editable element in the controlled Chrome browser. Use selector (CSS) to choose the field, or leave selector empty to type into the focused field. Do one action per turn and call browser_screenshot afterwards.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "selector": {"type": "string", "description": "CSS selector of the input/textarea, for example input[name=q]. Leave empty to use the focused field."},
+                        "text": {"type": "string", "description": "Text to type. Supports Vietnamese and Unicode."},
+                        "clear": {"type": "boolean", "description": "Replace existing content (default true). Set false to append at the end."},
+                        "press_enter": {"type": "boolean", "description": "Press Enter after typing (default false), useful to submit a search form."}
+                    },
+                    "required": ["text"]
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_scroll",
+                "description": "Scroll the controlled Chrome page with the mouse wheel. Use direction down/up/left/right and amount in pixels. Call browser_screenshot afterwards to see the new viewport.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "direction": {"type": "string", "description": "down (default), up, left or right."},
+                        "amount": {"type": "integer", "description": "Scroll distance in pixels. Default 600, max 5000."}
+                    },
+                    "required": []
+                }
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_screenshot",
+                "description": "Capture the visible page in the controlled Chrome as a PNG and send the image to you so you can look at it. Use it after browser_navigate and after each click/type/scroll to inspect the UI. Returns the saved path, title, URL, scroll position and visible text.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
+                "name": "browser_close",
+                "description": "Close the controlled Chrome browser session opened by browser_navigate.",
+                "parameters": {"type": "object", "properties": {}, "required": []}
+            }
+        },
+        {
+            "type": "function",
+            "function": {
                 "name": "use_skill",
                 "description": "Load the full instructions of a skill by name. Call it before doing a task that matches a skill description. With no name, list all skills.",
                 "parameters": {
@@ -1677,7 +1756,7 @@ fn project_instructions(root: &Path) -> Option<(String, String)> {
 fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
     let mut p = format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check a web page you built or a site, use browser_preview (screenshot + rendered text). Use browser_open when the user should see the page in their browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id. If a background program waits for input (prompt, REPL), send a line with send_background_input(id, input).\n- When requirements are unclear or you need the user to choose, call ask_user with 2-6 short clear options instead of guessing. Do not ask trivial questions.\n- For multi-step work, call update_plan early with a short task list and keep it updated with update_plan as steps start or finish (pending, in_progress, done).\n- To find something in earlier chats, use search_chats with keywords; call read_chat with a chat id when you need more.\n- To make a picture, use create_image with a detailed English prompt and a .jpg path. It uses a free image service (meoai.top has no image API); tell the user the image is AI-generated by that free service.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Use search_code to find text in the project and find_files to find files by name pattern before reading many files one by one.\n- Use move_path to rename or move a file and delete_path to delete a file. delete_path always asks the user; if the user refuses, do not try another way to delete it.\n- Attached PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files have their text extracted and included in the message; if extraction fails, tell the user what to do.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check or test a web page you built or a site: for a quick one-shot check use browser_preview (screenshot + rendered text); for interactive checks use the controlled Chrome tools: browser_navigate, then browser_click / browser_type / browser_scroll one action per turn, and call browser_screenshot after each change (the screenshot is sent to you as an image so you can see the page). Use browser_open when the user should see the page in their own browser. Call browser_close when finished with the controlled browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id. If a background program waits for input (prompt, REPL), send a line with send_background_input(id, input).\n- When requirements are unclear or you need the user to choose, call ask_user with 2-6 short clear options instead of guessing. Do not ask trivial questions.\n- For multi-step work, call update_plan early with a short task list and keep it updated with update_plan as steps start or finish (pending, in_progress, done).\n- To find something in earlier chats, use search_chats with keywords; call read_chat with a chat id when you need more.\n- To make a picture, use create_image with a detailed English prompt and a .jpg path. It uses a free image service (meoai.top has no image API); tell the user the image is AI-generated by that free service.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Use search_code to find text in the project and find_files to find files by name pattern before reading many files one by one.\n- Use move_path to rename or move a file and delete_path to delete a file. delete_path always asks the user; if the user refuses, do not try another way to delete it.\n- Attached PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files have their text extracted and included in the message; if extraction fails, tell the user what to do.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
     );
@@ -3899,6 +3978,24 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
             res
         }
         "browser_open" => net::browser_open(&s("url")),
+        "browser_navigate" => net::browser_navigate(
+            &s("url"),
+            args.get("width").and_then(|v| v.as_u64()).map(|v| v as u32),
+            args.get("height").and_then(|v| v.as_u64()).map(|v| v as u32),
+        ),
+        "browser_click" => net::browser_click(&s("selector"), &s("text")),
+        "browser_type" => net::browser_type(
+            &s("selector"),
+            &s("text"),
+            args.get("clear").and_then(|v| v.as_bool()).unwrap_or(true),
+            args.get("press_enter").and_then(|v| v.as_bool()).unwrap_or(false),
+        ),
+        "browser_scroll" => net::browser_scroll(
+            &args.get("direction").and_then(|v| v.as_str()).unwrap_or("down"),
+            args.get("amount").and_then(|v| v.as_i64()).unwrap_or(600),
+        ),
+        "browser_screenshot" => net::browser_screenshot(),
+        "browser_close" => net::browser_close(),
         "use_skill" => tool_use_skill(root, &s("name")),
         "spawn_subagent" => run_subagent(app, state, &load_config(), root, &s("task"), auto_approve),
         _ if mcp::is_mcp_tool(name) => mcp::call_tool(name, args),
@@ -3928,11 +4025,24 @@ fn run_subagent(app: Option<&AppHandle>, state: &AppState, cfg: &Config, root: &
         json!({"role": "user", "content": task}),
     ];
     let mut report = String::new();
+    let mut sub_flattened = false;
     for _ in 0..15 {
         if state.inner.stop.load(Ordering::SeqCst) {
             return "LỖI: người dùng đã dừng.".into();
         }
-        let (resp, _model) = match chat_completion(None, cfg, &messages, Some(sub_tools.clone())) {
+        let sub_res = match chat_completion(None, cfg, &messages, Some(sub_tools.clone())) {
+            Ok(r) => Ok(r),
+            Err(e) => {
+                if !sub_flattened && has_array_content(&messages) {
+                    flatten_images(&mut messages);
+                    sub_flattened = true;
+                    chat_completion(None, cfg, &messages, Some(sub_tools.clone()))
+                } else {
+                    Err(e)
+                }
+            }
+        };
+        let (resp, _model) = match sub_res {
             Ok(r) => r,
             Err(e) => return format!("LỖI subagent: {e}"),
         };
@@ -3971,7 +4081,15 @@ fn run_subagent(app: Option<&AppHandle>, state: &AppState, cfg: &Config, root: &
                 let allow = if name == "delete_path" { false } else { auto_approve };
                 exec_tool_effect(app, state, root, &name, &targs, allow).0
             };
+            let shot = if name == "browser_screenshot" {
+                screenshot_path_from_result(&result).map(|s| s.to_string())
+            } else {
+                None
+            };
             messages.push(json!({"role": "tool", "tool_call_id": tc_id, "content": result}));
+            if let Some(sp) = shot {
+                push_screenshot_message(&mut messages, &sp);
+            }
         }
     }
     if report.is_empty() {
@@ -4191,6 +4309,59 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
     (final_result, ok)
 }
 
+const SHOT_MARKER: &str = "ẢNH CHỤP: ";
+const SHOT_NOTE_PREFIX: &str = "[Dyllo tự xem ảnh chụp trình duyệt]";
+
+fn screenshot_path_from_result(result: &str) -> Option<&str> {
+    result
+        .lines()
+        .find_map(|l| l.trim().strip_prefix(SHOT_MARKER))
+        .map(|s| s.trim())
+        .filter(|s| !s.is_empty())
+}
+
+fn is_synthetic_screenshot_msg(m: &Value) -> bool {
+    if m.get("role").and_then(|v| v.as_str()) != Some("user") {
+        return false;
+    }
+    match m.get("content") {
+        Some(Value::String(s)) => s.trim_start().starts_with(SHOT_NOTE_PREFIX),
+        Some(Value::Array(parts)) => parts.iter().any(|p| {
+            p.get("type").and_then(|v| v.as_str()) == Some("text")
+                && p.get("text")
+                    .and_then(|v| v.as_str())
+                    .map(|s| s.trim_start().starts_with(SHOT_NOTE_PREFIX))
+                    .unwrap_or(false)
+        }),
+        _ => false,
+    }
+}
+
+// Dua anh chup trinh duyet vao luot goi model ke tiep de model tu nhin.
+fn push_screenshot_message(messages: &mut Vec<Value>, path: &str) {
+    let p = Path::new(path);
+    let mime = match image_mime(p) {
+        Some(m) => m,
+        None => return,
+    };
+    let bytes = match fs::read(p) {
+        Ok(b) => b,
+        Err(_) => return,
+    };
+    if bytes.len() as u64 > MAX_IMAGE_BYTES {
+        return;
+    }
+    messages.retain(|m| !is_synthetic_screenshot_msg(m));
+    let text = format!(
+        "{SHOT_NOTE_PREFIX} Đây là ảnh chụp màn hình trình duyệt từ browser_screenshot. Hãy nhìn kỹ ảnh này để kiểm tra giao diện, nội dung và vị trí phần tử trước khi làm bước tiếp theo. Ảnh lưu tại: {path}"
+    );
+    let content = json!([
+        {"type": "text", "text": text},
+        {"type": "image_url", "image_url": {"url": format!("data:{mime};base64,{}", b64_encode(&bytes))}}
+    ]);
+    messages.push(json!({"role": "user", "content": content}));
+}
+
 fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool) {
     state.inner.stop.store(false, Ordering::SeqCst);
     state.inner.running.store(true, Ordering::SeqCst);
@@ -4241,7 +4412,9 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
     let send_history = |app: Option<&AppHandle>, messages: &Vec<Value>| {
         let hist: Vec<Value> = messages
             .iter()
-            .filter(|m| m.get("role").and_then(|v| v.as_str()) != Some("system"))
+            .filter(|m| {
+                m.get("role").and_then(|v| v.as_str()) != Some("system") && !is_synthetic_screenshot_msg(m)
+            })
             .cloned()
             .collect();
         let hist = sanitize_history(hist);
@@ -4517,6 +4690,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
         let mut check_passed = false;
         let mut check_bad = false;
         let mut check_tried = false;
+        let mut shot_paths: Vec<String> = Vec::new();
         for (p, r) in prepared.iter().zip(results.into_iter()) {
             let (result, ok, _dur) = r.unwrap_or_else(|| ("LỖI: không có kết quả.".to_string(), false, 0.0));
             match p.name.as_str() {
@@ -4549,11 +4723,19 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 }
                 _ => {}
             }
+            if p.name == "browser_screenshot" && ok {
+                if let Some(sp) = screenshot_path_from_result(&result) {
+                    shot_paths.push(sp.to_string());
+                }
+            }
             messages.push(json!({
                 "role": "tool",
                 "tool_call_id": p.tc_id,
                 "content": result
             }));
+        }
+        for sp in shot_paths {
+            push_screenshot_message(&mut messages, &sp);
         }
         if batch_edited {
             edited_any = true;
@@ -5334,8 +5516,13 @@ pub fn run() {
             pick_attach_folder,
             describe_attachment
         ])
-        .run(tauri::generate_context!())
-        .expect("Lỗi khi chạy Dyllo Agent");
+        .build(tauri::generate_context!())
+        .expect("Lỗi khi chạy Dyllo Agent")
+        .run(|_app_handle, event| {
+            if let tauri::RunEvent::Exit = event {
+                net::browser_session_close();
+            }
+        });
 }
 
 fn setup_tray(app: &tauri::App) -> Result<(), Box<dyn std::error::Error>> {

@@ -65,6 +65,12 @@ const TOOL_META = {
   fetch_url: { label: 'Đọc trang web', cls: 'i-cyan', icon: SVG.globe },
   browser_preview: { label: 'Xem thử trang web', cls: 'i-blue', icon: SVG.globe },
   browser_open: { label: 'Mở trình duyệt', cls: 'i-blue', icon: SVG.globe },
+  browser_navigate: { label: 'Mở trang (Chrome)', cls: 'i-cyan', icon: SVG.globe },
+  browser_click: { label: 'Bấm trên trang', cls: 'i-amber', icon: SVG.globe },
+  browser_type: { label: 'Gõ trên trang', cls: 'i-purple', icon: SVG.globe },
+  browser_scroll: { label: 'Cuộn trang', cls: 'i-cyan', icon: SVG.globe },
+  browser_screenshot: { label: 'Chụp trang web', cls: 'i-pink', icon: SVG.image },
+  browser_close: { label: 'Đóng Chrome', cls: 'i-blue', icon: SVG.globe },
   use_skill: { label: 'Dùng kỹ năng', cls: 'i-purple', icon: SVG.sparkle },
   spawn_subagent: { label: 'Agent con', cls: 'i-green', icon: SVG.sparkle },
   start_background_command: { label: 'Chạy nền', cls: 'i-cyan', icon: SVG.run },
@@ -432,7 +438,10 @@ function argSummary(name, args) {
     return String(args.path || '') + a;
   }
   if (name === 'web_search') return String(args.query || '');
-  if (name === 'fetch_url' || name === 'browser_preview' || name === 'browser_open') return String(args.url || '');
+  if (name === 'fetch_url' || name === 'browser_preview' || name === 'browser_open' || name === 'browser_navigate') return String(args.url || '');
+  if (name === 'browser_click') return String(args.selector || args.text || '');
+  if (name === 'browser_type') return (args.selector ? String(args.selector) + ' · ' : '') + String(args.text || '').slice(0, 40) + (args.press_enter ? ' · Enter' : '');
+  if (name === 'browser_scroll') return String(args.direction || 'down') + ' · ' + String(args.amount || 600) + 'px';
   if (name === 'spawn_subagent') return String(args.task || '').slice(0, 80);
   if (name === 'use_skill') return String(args.name || '');
   return String(args.path || '');

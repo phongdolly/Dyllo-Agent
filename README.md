@@ -28,6 +28,7 @@ Dyllo Agent có thể:
 - Tạo ảnh từ mô tả (`create_image`), lưu tệp `.jpg`, xem trước ngay trong app
 - Ước tính chi phí USD theo lượt và cả phiên từ bảng giá model trên máy chủ API; đặt giới hạn token mỗi phiên
 - Tab **WEB** ở bảng bên phải: xem trực tiếp trang web đang chạy; tự mở khi agent gọi `browser_preview`
+- Điều khiển Chrome có sẵn: agent tự mở trang, bấm, gõ, cuộn và chụp ảnh (`browser_navigate`, `browser_click`, `browser_type`, `browser_scroll`, `browser_screenshot`); ảnh chụp được gửi kèm để model tự nhìn
 
 ## Hướng dẫn dự án (`AGENTS.md`)
 
@@ -76,6 +77,19 @@ meoai.top không có API tạo ảnh, nên công cụ `create_image` dùng dịc
 - Bảng bên phải có thêm tab **WEB**. Nhập địa chỉ trang đang chạy (ví dụ `http://127.0.0.1:3000`) rồi bấm **Mở** để xem trực tiếp trong app; nút **↻** tải lại trang.
 - Khi agent gọi `browser_preview`, app tự chuyển sang tab **WEB** và mở địa chỉ đó. Địa chỉ được nhớ cho lần mở sau.
 - Một số trang chặn nhúng trong khung (tiêu đề `X-Frame-Options`/`CSP`) sẽ không hiện được trong tab WEB; khi đó hãy dùng `browser_open` để mở bằng trình duyệt.
+
+## Điều khiển Chrome có sẵn
+
+Dyllo Agent dùng Google Chrome (hoặc Microsoft Edge) đã cài trên máy, chạy ẩn, không cần Node và không cần Playwright. Agent điều khiển trình duyệt qua cổng gỡ lỗi chỉ mở trên `127.0.0.1`:
+
+- `browser_navigate(url, width?, height?)`: mở trang, giữ phiên Chrome cho các bước sau. Gọi lại để chuyển sang trang khác trong cùng phiên.
+- `browser_click(selector?, text?)`: bấm theo selector CSS hoặc theo chữ hiển thị trên nút/liên kết. Nếu bấm mở tab mới, phiên tự chuyển sang tab đó.
+- `browser_type(selector?, text, clear?, press_enter?)`: gõ chữ (kể cả tiếng Việt) vào ô nhập; `selector` bỏ trống thì gõ vào ô đang chọn. `clear` mặc định `true`; `press_enter` mặc định `false`.
+- `browser_scroll(direction?, amount?)`: cuộn bằng bánh xe chuột (mặc định xuống 600px) và tự dùng lệnh cuộn của trang nếu bánh xe không làm trang dịch chuyển.
+- `browser_screenshot()`: chụp khung nhìn hiện tại thành PNG, lưu ở `%APPDATA%\Dyllo Agent\screenshots\web-<thời gian>.png`, rồi gửi ảnh cho model ở lượt kế tiếp để model tự nhìn.
+- `browser_close()`: đóng phiên Chrome ẩn. App cũng tự đóng khi thoát.
+
+Agent nên làm mỗi lượt một thao tác rồi gọi `browser_screenshot` để xem kết quả. Nếu đang dùng model **Tự động (router)**, app tự chọn model nhìn ảnh khi có ảnh chụp; nếu đang chọn một model không nhận ảnh, app gửi đường dẫn ảnh dạng chữ thay vì ảnh. `browser_preview` vẫn dùng cho kiểm tra nhanh một lần; `browser_open` mở trang trong trình duyệt thường để bạn xem.
 
 ## Luật tự động (`rules.json`)
 
@@ -143,7 +157,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.16.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.17.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -243,7 +257,7 @@ Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
 - App dùng thêm dịch vụ ảnh miễn phí Pollinations khi tạo ảnh (chỉ gửi câu lệnh mô tả ảnh tới `image.pollinations.ai`)
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.16.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.17.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 
