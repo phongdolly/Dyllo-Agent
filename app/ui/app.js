@@ -131,7 +131,8 @@ function langFromName(name) {
 let settings = { base_url: '', api_key: '', model: '', reasoning: '', root: '', version: '', max_chat_tokens: 0 };
 let chats = [];
 let currentChatId = null;
-let running = false;
+const runningChats = new Set();
+function isChatRunning(id) { return !!id && runningChats.has(id); }
 let activeChatId = null;
 let activeExIndex = -1;
 let models = [];
@@ -146,6 +147,21 @@ let attachments = [];
 let mcpServers = {};
 let mcpLoaded = false;
 let askOpen = false;
+let pendingConfirm = null;
+let pendingAsk = null;
+let promptQueue = [];
+let skillsState = [];
+let skillsLoaded = false;
+let rulesState = { rules: [], errors: [] };
+let rulesLoaded = false;
+let editingSkill = null;
+let editingRule = null;
+const SUB_ROLES = {
+  general: { label: 'Làm chung', cls: 'i-green' },
+  researcher: { label: 'Nghiên cứu', cls: 'i-cyan' },
+  tester: { label: 'Kiểm thử', cls: 'i-amber' },
+  reader: { label: 'Đọc tệp', cls: 'i-purple' }
+};
 const ui = { sidebar: true, panel: true, tab: 'files', webUrl: '' };
 const REASON_LEVELS = [
   { value: '', label: 'Mặc định' },
@@ -406,9 +422,13 @@ function renderSidebar() {
         : (p.active ? 'Chưa có cuộc trò chuyện trong dự án này.' : '')) + '</div>';
     } else {
       for (const c of p.items) {
-        html += '<div class="chat-item' + (c.id === currentChatId ? ' active' : '') + '" data-id="' + esc(c.id) + '">' +
+        const run = isChatRunning(c.id);
+        html += '<div class="chat-item' + (c.id === currentChatId ? ' active' : '') + (run ? ' running' : '') + '" data-id="' + esc(c.id) + '">' +
+          (run ? '<span class="ci-run" title="Đang chạy"></span>' : '') +
           '<span class="ci-title">' + esc(c.title || 'Cuộc trò chuyện') + '</span>' +
-          '<span class="ci-time">' + esc(timeAgo(c.updatedAt)) + '</span></div>';
+          (run
+            ? '<button class="ci-stop" type="button" data-stop="' + esc(c.id) + '" title="Dừng cuộc trò chuyện này">' + SVG.x + '</button>'
+            : '<span class="ci-time">' + esc(timeAgo(c.updatedAt)) + '</span>') + '</div>';
       }
     }
     html += '</div>';
@@ -442,9 +462,31 @@ function argSummary(name, args) {
   if (name === 'browser_click') return String(args.selector || args.text || '');
   if (name === 'browser_type') return (args.selector ? String(args.selector) + ' · ' : '') + String(args.text || '').slice(0, 40) + (args.press_enter ? ' · Enter' : '');
   if (name === 'browser_scroll') return String(args.direction || 'down') + ' · ' + String(args.amount || 600) + 'px';
-  if (name === 'spawn_subagent') return String(args.task || '').slice(0, 80);
+  if (name === 'spawn_subagent') return '[' + String(args.role || 'general') + '] ' + String(args.task || '').slice(0, 80);
   if (name === 'use_skill') return String(args.name || '');
   return String(args.path || '');
+}
+
+function renderSubagents(ex) {
+  const list = ex.subagents || [];
+  if (!list.length) return '';
+  let h = '<div class="subagents">';
+  for (const s of list) {
+    const meta = SUB_ROLES[s.role] || SUB_ROLES.general;
+    const running = s.status === 'running';
+    h += '<div class="subagent' + (running ? ' running' : '') + '">' +
+      '<div class="sa-head">' +
+      '<span class="sa-role ' + meta.cls + '">' + esc(meta.label) + '</span>' +
+      '<span class="sa-task ellipsis">' + esc(s.task || '') + '</span>' +
+      (running
+        ? '<button class="sa-stop" type="button" data-sub-stop="' + esc(s.id) + '" title="Dừng agent con này">' + SVG.x + '</button>'
+        : (s.ok ? '<span class="tool-status ok">' + SVG.check + '</span>' : '<span class="tool-status err">' + SVG.x + '</span>')) +
+      '</div>';
+    if (running) h += '<div class="sa-note"><span class="spin"></span><span class="ellipsis">' + esc(s.note || 'Đang chạy…') + '</span></div>';
+    else if (s.report) h += '<div class="sa-report">' + esc(String(s.report).slice(0, 600)) + '</div>';
+    h += '</div>';
+  }
+  return h + '</div>';
 }
 
 function renderSteps(ex, ei) {
@@ -572,6 +614,7 @@ function renderExchange(ex, ei) {
   html += '<div class="msg-assistant"><div class="assistant-avatar"><img src="logo-mark.png" alt="Dyllo"></div><div class="assistant-body">';
   html += '<div class="assistant-name">Dyllo Agent' + badge + modelTag + '</div>';
   html += renderSteps(ex, ei);
+  html += renderSubagents(ex);
   if (pending) {
     html += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span><span>Dyllo Agent đang suy nghĩ…</span></div>';
   }
@@ -581,7 +624,7 @@ function renderExchange(ex, ei) {
   html += '</div></div>';
   const answer = answerText(ex);
   const hasText = !!answer;
-  const canRetry = isLast && !running && !!ex.user && !(ex.attachments && ex.attachments.length);
+  const canRetry = isLast && !(chat && isChatRunning(chat.id)) && !!ex.user && !(ex.attachments && ex.attachments.length);
   if (isLast && ex.done && !ex.error && !ex.stopped && ex.suggestions && ex.suggestions.length) {
     html += '<div class="sugg-row">';
     for (const s of ex.suggestions) {
@@ -653,9 +696,10 @@ function updateUsage() {
 function updateComposer() {
   const btn = $('#btn-send');
   const input = $('#input');
-  btn.classList.toggle('stop', running);
-  btn.title = running ? 'Dừng' : 'Gửi (Enter)';
-  btn.disabled = !running && !input.value.trim() && !attachments.length;
+  const run = isChatRunning(currentChatId);
+  btn.classList.toggle('stop', run);
+  btn.title = run ? 'Dừng cuộc trò chuyện này' : 'Gửi (Enter)';
+  btn.disabled = !run && !input.value.trim() && !attachments.length;
 }
 
 /* ---------------- Bang ben phai ---------------- */
@@ -972,9 +1016,19 @@ async function selectModel(name) {
 /* ------------------------------------------------------------------ */
 /* Hop thoai                                                           */
 /* ------------------------------------------------------------------ */
-function showConfirm(command) {
+function showConfirm(command, reason, chatLabel) {
   confirmOpen = true;
   $('#confirm-cmd').textContent = command;
+  const r = $('#confirm-reason');
+  if (r) {
+    r.textContent = reason ? ('Lý do: ' + reason) : '';
+    r.classList.toggle('hidden', !reason);
+  }
+  const c = $('#confirm-chat');
+  if (c) {
+    c.textContent = chatLabel ? ('Từ cuộc trò chuyện: ' + chatLabel) : '';
+    c.classList.toggle('hidden', !chatLabel);
+  }
   $('#confirm-overlay').classList.remove('hidden');
 }
 function hideConfirm() {
@@ -982,9 +1036,14 @@ function hideConfirm() {
   $('#confirm-overlay').classList.add('hidden');
 }
 
-function showAsk(question, options) {
+function showAsk(question, options, chatLabel) {
   askOpen = true;
   $('#ask-question').textContent = question || '';
+  const c = $('#ask-chat');
+  if (c) {
+    c.textContent = chatLabel ? ('Từ cuộc trò chuyện: ' + chatLabel) : '';
+    c.classList.toggle('hidden', !chatLabel);
+  }
   const box = $('#ask-options');
   box.innerHTML = '';
   for (const o of (Array.isArray(options) ? options : [])) {
@@ -1005,10 +1064,59 @@ function hideAsk() {
   const ov = $('#ask-overlay');
   if (ov) ov.classList.add('hidden');
 }
+function enqueuePrompt(p) {
+  promptQueue.push(p);
+  showNextPrompt();
+}
+function showNextPrompt() {
+  if (confirmOpen || askOpen) return;
+  const p = promptQueue.shift();
+  if (!p) return;
+  const chat = chats.find((c) => c.id === p.chatId);
+  const label = chat ? (chat.title || 'Cuộc trò chuyện') : '';
+  if (p.type === 'confirm') {
+    pendingConfirm = p;
+    showConfirm(p.command, p.reason, label);
+  } else {
+    pendingAsk = p;
+    showAsk(p.question, p.options, label);
+  }
+}
+function finishConfirm(ok) {
+  const p = pendingConfirm;
+  pendingConfirm = null;
+  hideConfirm();
+  const args = { ok, chatId: (p && p.chatId) || '' };
+  if (p && p.requestId != null) args.requestId = p.requestId;
+  invoke('answer_confirm', args).catch(() => {});
+  setTimeout(showNextPrompt, 30);
+}
+function finishAsk(text) {
+  const p = pendingAsk;
+  pendingAsk = null;
+  hideAsk();
+  const args = { answer: text || '', chatId: (p && p.chatId) || '' };
+  if (p && p.requestId != null) args.requestId = p.requestId;
+  invoke('answer_question', args).catch(() => {});
+  setTimeout(showNextPrompt, 30);
+}
 function sendAskAnswer(text) {
   if (!askOpen) return;
-  hideAsk();
-  invoke('answer_question', { answer: text || '' }).catch(() => {});
+  finishAsk(text);
+}
+function clearPromptsForChat(chatId) {
+  if (!chatId) return;
+  promptQueue = promptQueue.filter((p) => p.chatId !== chatId);
+  if (pendingConfirm && pendingConfirm.chatId === chatId) {
+    pendingConfirm = null;
+    hideConfirm();
+    setTimeout(showNextPrompt, 30);
+  }
+  if (pendingAsk && pendingAsk.chatId === chatId) {
+    pendingAsk = null;
+    hideAsk();
+    setTimeout(showNextPrompt, 30);
+  }
 }
 
 function askText(title, value) {
@@ -1203,6 +1311,10 @@ function openSettings() {
   $('#settings-overlay').classList.remove('hidden');
   refreshWebInfo();
   loadMcp();
+  resetSkillForm();
+  resetRuleForm();
+  loadSkills();
+  loadRules();
   checkUpdateNow(false);
   setTimeout(() => $('#set-base').focus(), 40);
   refreshModels(false, true).then(() => {
@@ -1272,6 +1384,312 @@ async function saveSettings() {
 }
 
 /* ------------------------------------------------------------------ */
+/* Ky nang (skills) trong Cai dat                                   */
+/* ------------------------------------------------------------------ */
+async function loadSkills() {
+  try {
+    const list = await invoke('list_skills');
+    skillsState = Array.isArray(list) ? list : [];
+    skillsLoaded = true;
+    renderSkillsList();
+  } catch (e) {
+    skillsLoaded = false;
+    const box = $('#skill-list');
+    if (box) box.innerHTML = '<div class="mini-empty bad">Lỗi đọc kỹ năng: ' + esc(String(e && e.message ? e.message : e)) + '</div>';
+  }
+}
+function renderSkillsList() {
+  const box = $('#skill-list');
+  if (!box) return;
+  if (!skillsState.length) {
+    box.innerHTML = '<div class="mini-empty">Chưa có kỹ năng nào. Điền form bên dưới rồi bấm “Lưu kỹ năng” để thêm mới.</div>';
+    return;
+  }
+  let h = '';
+  skillsState.forEach((s, i) => {
+    const src = s.source === 'project' ? 'Dự án' : 'Mọi dự án';
+    h += '<div class="skill-row' + (s.enabled ? '' : ' off') + '">' +
+      '<label class="skill-toggle" title="Bật / tắt kỹ năng"><input type="checkbox" data-skill-toggle="' + i + '"' + (s.enabled ? ' checked' : '') + '><span class="toggle-box"></span></label>' +
+      '<div class="skill-main"><div class="skill-name">' + esc(s.name) + ' <span class="src-tag">' + src + '</span></div>' +
+      '<div class="skill-desc">' + esc(s.description || '') + '</div></div>' +
+      '<button class="btn ghost sm" type="button" data-skill-edit="' + i + '">Sửa</button>' +
+      '<button class="btn ghost sm danger" type="button" data-skill-del="' + i + '">Xoá</button></div>';
+  });
+  box.innerHTML = h;
+}
+function resetSkillForm() {
+  editingSkill = null;
+  const set = (id, v) => { const el = $('#' + id); if (el) el.value = v; };
+  set('skill-name', '');
+  set('skill-desc', '');
+  set('skill-body', '');
+  set('skill-scope', 'global');
+  const en = $('#skill-enabled');
+  if (en) en.checked = true;
+  const sc = $('#skill-scope');
+  if (sc) sc.disabled = false;
+  const cancel = $('#skill-cancel');
+  if (cancel) cancel.classList.add('hidden');
+}
+function fillSkillForm(s) {
+  editingSkill = { name: s.name, source: s.source || 'global' };
+  $('#skill-name').value = s.name || '';
+  $('#skill-desc').value = s.description || '';
+  $('#skill-body').value = s.body || '';
+  $('#skill-enabled').checked = s.enabled !== false;
+  $('#skill-scope').value = s.source === 'project' ? 'project' : 'global';
+  $('#skill-scope').disabled = false;
+  $('#skill-cancel').classList.remove('hidden');
+  const body = $('#skill-body');
+  if (body) body.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+async function saveSkillForm() {
+  const name = $('#skill-name').value.trim();
+  const description = $('#skill-desc').value.trim();
+  const body = $('#skill-body').value.trim();
+  const enabled = $('#skill-enabled').checked;
+  const source = $('#skill-scope').value === 'project' ? 'project' : 'global';
+  if (!name) { toast('Nhập tên kỹ năng.'); return; }
+  if (!body) { toast('Nhập nội dung hướng dẫn của kỹ năng.'); return; }
+  try {
+    await invoke('save_skill', { name, description, body, enabled, source });
+    if (editingSkill && (editingSkill.name !== name || editingSkill.source !== source)) {
+      try { await invoke('delete_skill', { name: editingSkill.name, source: editingSkill.source }); } catch (e) {}
+    }
+    resetSkillForm();
+    await loadSkills();
+    toast('Đã lưu kỹ năng ' + name);
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3500);
+  }
+}
+async function toggleSkill(i, enabled) {
+  const s = skillsState[i];
+  if (!s) return;
+  try {
+    await invoke('save_skill', { name: s.name, description: s.description || '', body: s.body || '', enabled: !!enabled, source: s.source || 'global' });
+    await loadSkills();
+    toast(enabled ? 'Đã bật kỹ năng ' + s.name : 'Đã tắt kỹ năng ' + s.name);
+  } catch (e) {
+    renderSkillsList();
+    toast(String(e && e.message ? e.message : e), 3500);
+  }
+}
+async function deleteSkillByIndex(i) {
+  const s = skillsState[i];
+  if (!s) return;
+  const ok = await askConfirm('Xoá kỹ năng?', 'Kỹ năng “' + s.name + '” sẽ bị xoá khỏi ' + (s.source === 'project' ? 'dự án này' : 'thư mục cấu hình') + '. Bạn không thể hoàn tác.', 'Xoá');
+  if (!ok) return;
+  try {
+    await invoke('delete_skill', { name: s.name, source: s.source || 'global' });
+    if (editingSkill && editingSkill.name === s.name && editingSkill.source === (s.source || 'global')) resetSkillForm();
+    await loadSkills();
+    toast('Đã xoá kỹ năng ' + s.name);
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3500);
+  }
+}
+
+/* ------------------------------------------------------------------ */
+/* Luat tu dong (rules) trong Cai dat                               */
+/* ------------------------------------------------------------------ */
+async function loadRules() {
+  try {
+    const res = await invoke('get_rules');
+    rulesState = res && Array.isArray(res.rules) ? res : { rules: [], errors: [] };
+    rulesLoaded = true;
+    renderRulesList();
+  } catch (e) {
+    rulesLoaded = false;
+    const box = $('#rule-list');
+    if (box) box.innerHTML = '<div class="mini-empty bad">Lỗi đọc luật: ' + esc(String(e && e.message ? e.message : e)) + '</div>';
+  }
+}
+function stripRule(r) {
+  return {
+    name: r.name || '',
+    when: r.when || 'before',
+    tool: r.tool || '*',
+    match: r.match || '',
+    action: r.action || 'note',
+    message: r.message || '',
+    run: r.run || '',
+    timeout_seconds: Number(r.timeout_seconds || 60) || 60,
+    enabled: r.enabled !== false
+  };
+}
+function sourceItems(source) {
+  return (rulesState.rules || []).filter((r) => (r.source || 'global') === source).map(stripRule);
+}
+function renderRulesList() {
+  const box = $('#rule-list');
+  if (!box) return;
+  let h = '';
+  if (rulesState.errors && rulesState.errors.length) {
+    h += '<div class="mini-empty bad">Lỗi đọc tệp luật: ' + esc(rulesState.errors.join(' | ')) + '</div>';
+  }
+  const idxBy = { global: 0, project: 0 };
+  const rows = [];
+  for (const r of (rulesState.rules || [])) {
+    const src = r.source === 'project' ? 'project' : 'global';
+    const idx = idxBy[src]++;
+    const whenLabel = r.when === 'after' ? 'Sau' : (r.when === 'both' ? 'Trước & sau' : 'Trước');
+    const actLabel = r.action === 'block' ? 'Chặn' : (r.action === 'run' ? 'Chạy lệnh' : 'Ghi chú');
+    rows.push('<div class="rule-item' + (r.enabled ? '' : ' off') + '">' +
+      '<label class="skill-toggle" title="Bật / tắt luật"><input type="checkbox" data-rule-toggle="' + src + ':' + idx + '"' + (r.enabled ? ' checked' : '') + '><span class="toggle-box"></span></label>' +
+      '<div class="rule-main"><div class="rule-name">' + esc(r.name || 'Luật') +
+      ' <span class="src-tag">' + (src === 'project' ? 'Dự án' : 'Mọi dự án') + '</span>' +
+      ' <span class="rule-badge">' + whenLabel + ' · ' + actLabel + '</span></div>' +
+      '<div class="rule-desc">Công cụ: ' + esc(r.tool || '*') + (r.match ? ' · khớp: ' + esc(r.match) : '') + '</div>' +
+      ((r.message || r.run) ? '<div class="rule-desc">' + esc(r.message || '') + (r.run ? ' · lệnh: ' + esc(r.run) : '') + '</div>' : '') +
+      '</div>' +
+      '<button class="btn ghost sm" type="button" data-rule-edit="' + src + ':' + idx + '">Sửa</button>' +
+      '<button class="btn ghost sm danger" type="button" data-rule-del="' + src + ':' + idx + '">Xoá</button></div>');
+  }
+  if (!rows.length) h += '<div class="mini-empty">Chưa có luật nào. Thêm luật ở form bên dưới rồi bấm “Lưu luật”.</div>';
+  box.innerHTML = h + rows.join('');
+}
+function resetRuleForm() {
+  editingRule = null;
+  const set = (id, v) => { const el = $('#' + id); if (el) el.value = v; };
+  set('rule-name', '');
+  set('rule-when', 'before');
+  set('rule-action', 'note');
+  set('rule-tool', '*');
+  set('rule-match', '');
+  set('rule-message', '');
+  set('rule-run', '');
+  set('rule-scope', 'global');
+  const en = $('#rule-enabled');
+  if (en) en.checked = true;
+  const cancel = $('#rule-cancel');
+  if (cancel) cancel.classList.add('hidden');
+  const res = $('#rule-test-result');
+  if (res) res.innerHTML = '';
+}
+function fillRuleForm(r, source, index) {
+  editingRule = { source, index };
+  $('#rule-name').value = r.name || '';
+  $('#rule-when').value = r.when || 'before';
+  $('#rule-action').value = r.action || 'note';
+  $('#rule-tool').value = r.tool || '*';
+  $('#rule-match').value = r.match || '';
+  $('#rule-message').value = r.message || '';
+  $('#rule-run').value = r.run || '';
+  $('#rule-scope').value = source === 'project' ? 'project' : 'global';
+  $('#rule-enabled').checked = r.enabled !== false;
+  $('#rule-cancel').classList.remove('hidden');
+  const name = $('#rule-name');
+  if (name) name.scrollIntoView({ block: 'center', behavior: 'smooth' });
+}
+function readRuleForm() {
+  return {
+    name: $('#rule-name').value.trim(),
+    when: $('#rule-when').value,
+    action: $('#rule-action').value,
+    tool: $('#rule-tool').value.trim() || '*',
+    match: $('#rule-match').value.trim(),
+    message: $('#rule-message').value.trim(),
+    run: $('#rule-run').value.trim(),
+    timeout_seconds: 60,
+    enabled: $('#rule-enabled').checked
+  };
+}
+async function persistSource(source, list) {
+  const res = await invoke('save_rules', { rules: list, source });
+  if (res && Array.isArray(res.rules)) rulesState = res;
+  rulesLoaded = true;
+  renderRulesList();
+}
+async function saveRuleForm() {
+  const item = readRuleForm();
+  const src = $('#rule-scope').value === 'project' ? 'project' : 'global';
+  if (item.action === 'run' && !item.run) { toast('Chọn hành động “Chạy lệnh kiểm tra” thì cần nhập lệnh run.'); return; }
+  if (!item.name) item.name = item.action === 'block' ? 'Luật chặn' : (item.action === 'run' ? 'Luật kiểm tra' : 'Luật ghi chú');
+  try {
+    if (editingRule && editingRule.source !== src) {
+      const oldItems = sourceItems(editingRule.source);
+      if (editingRule.index >= 0 && editingRule.index < oldItems.length) oldItems.splice(editingRule.index, 1);
+      await persistSource(editingRule.source, oldItems);
+      const newItems = sourceItems(src);
+      newItems.push(item);
+      await persistSource(src, newItems);
+    } else if (editingRule) {
+      const items = sourceItems(src);
+      if (editingRule.index >= 0 && editingRule.index < items.length) items[editingRule.index] = item;
+      else items.push(item);
+      await persistSource(src, items);
+    } else {
+      const items = sourceItems(src);
+      items.push(item);
+      await persistSource(src, items);
+    }
+    resetRuleForm();
+    await loadRules();
+    toast('Đã lưu luật ' + item.name);
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 4000);
+  }
+}
+async function toggleRule(source, index, enabled) {
+  try {
+    const items = sourceItems(source);
+    if (index < 0 || index >= items.length) return;
+    items[index].enabled = !!enabled;
+    await persistSource(source, items);
+    toast(enabled ? 'Đã bật luật' : 'Đã tắt luật');
+  } catch (e) {
+    renderRulesList();
+    toast(String(e && e.message ? e.message : e), 3500);
+  }
+}
+async function deleteRuleByIndex(source, index) {
+  const items = sourceItems(source);
+  const r = items[index];
+  if (!r) return;
+  const ok = await askConfirm('Xoá luật?', 'Luật “' + (r.name || 'Luật') + '” sẽ bị xoá khỏi ' + (source === 'project' ? 'dự án này' : 'thư mục cấu hình') + '. Bạn không thể hoàn tác.', 'Xoá');
+  if (!ok) return;
+  try {
+    items.splice(index, 1);
+    await persistSource(source, items);
+    if (editingRule && editingRule.source === source && editingRule.index === index) resetRuleForm();
+    await loadRules();
+    toast('Đã xoá luật');
+  } catch (e) {
+    toast(String(e && e.message ? e.message : e), 3500);
+  }
+}
+async function testCurrentRule() {
+  const out = $('#rule-test-result');
+  if (!out) return;
+  let args = {};
+  const raw = ($('#rule-test-args').value || '').trim();
+  if (raw) {
+    try {
+      args = JSON.parse(raw);
+    } catch (e) {
+      out.innerHTML = '<span class="test-err">Tham số thử không phải JSON hợp lệ: ' + esc(String(e && e.message ? e.message : e)) + '</span>';
+      return;
+    }
+    if (!args || typeof args !== 'object' || Array.isArray(args)) {
+      out.innerHTML = '<span class="test-err">Tham số thử phải là một đối tượng JSON, ví dụ {"path":"build/app.js"}.</span>';
+      return;
+    }
+  }
+  const tool = ($('#rule-test-tool').value || '').trim();
+  try {
+    const res = await invoke('test_rule', { rule: readRuleForm(), tool, args });
+    if (!res || !res.ok) {
+      out.innerHTML = '<span class="test-err">' + esc((res && res.error) || 'Không thử được luật.') + '</span>';
+      return;
+    }
+    out.innerHTML = (res.matches ? '<span class="test-hit">KHỚP</span> ' : '<span class="test-miss">KHÔNG KHỚP</span> ') + esc(res.note || '');
+  } catch (e) {
+    out.innerHTML = '<span class="test-err">Lỗi: ' + esc(String(e && e.message ? e.message : e)) + '</span>';
+  }
+}
+
+/* ------------------------------------------------------------------ */
 /* Thao tac chat                                                       */
 /* ------------------------------------------------------------------ */
 function newChat() {
@@ -1297,6 +1715,7 @@ async function openChat(id) {
     }
   }
   currentChatId = id;
+  activeChatId = id;
   previewPath = null;
   attachments = [];
   renderAttachments();
@@ -1349,9 +1768,14 @@ async function pickWorkspace() {
   }
 }
 
+function stopChat(id) {
+  if (!id) return;
+  invoke('stop_agent', { chatId: id }).catch(() => {});
+}
+
 async function onSend() {
-  if (running) {
-    invoke('stop_agent');
+  if (isChatRunning(currentChatId)) {
+    stopChat(currentChatId);
     return;
   }
   const input = $('#input');
@@ -1400,30 +1824,31 @@ async function beginExchange(chat, rawText, atts, history) {
   const ex = {
     user: rawText,
     attachments: atts.map((a) => ({ name: a.name, kind: a.kind, thumb: a.thumb || '' })),
-    steps: [], done: false, error: null, stopped: false, startedAt: Date.now(), durationMs: 0,
+    steps: [], subagents: [], done: false, error: null, stopped: false, startedAt: Date.now(), durationMs: 0,
     suggestions: [], feedback: null, undoId: '', undone: false, tokens: null
   };
   chat.exchanges.push(ex);
   chat.updatedAt = Date.now();
-  running = true;
+  runningChats.add(chat.id);
   activeChatId = chat.id;
   activeExIndex = chat.exchanges.length - 1;
   saveChats();
   renderTopbar();
   renderSidebar();
-  renderMessages(true);
+  if (currentChatId === chat.id) renderMessages(true);
   updateComposer();
   try {
     await invoke('send_message', { text, history: history || [], attachments: atts.map((a) => ({ name: a.name, kind: a.kind, path: a.path || '', data_url: a.data_url || '' })), autoApprove: $('#auto-run').checked, chatId: chat.id });
   } catch (e) {
     ex.error = String(e && e.message ? e.message : e);
     ex.done = true;
-    running = false;
+    runningChats.delete(chat.id);
     saveChats();
-    renderMessages();
+    renderSidebar();
+    if (currentChatId === chat.id) renderMessages();
     updateComposer();
   }
-  input.focus();
+  if (currentChatId === chat.id) input.focus();
 }
 
 function rebuildHistory(chat, upto) {
@@ -1439,9 +1864,8 @@ function rebuildHistory(chat, upto) {
 }
 
 async function retryExchange(ei) {
-  if (running) return;
   const chat = currentChat();
-  if (!chat || ei !== chat.exchanges.length - 1) return;
+  if (!chat || isChatRunning(chat.id) || ei !== chat.exchanges.length - 1) return;
   const ex = chat.exchanges[ei];
   if (!ex || !ex.user || (ex.attachments && ex.attachments.length)) return;
   const history = rebuildHistory(chat, ei);
@@ -1450,23 +1874,30 @@ async function retryExchange(ei) {
   await beginExchange(chat, ex.user, [], history);
 }
 
+function notifyChatDone(chat, ex) {
+  const bg = chat.id !== currentChatId || document.hidden;
+  const title = chat.title || 'Cuộc trò chuyện';
+  if (ex.error) {
+    if (bg) {
+      toast('Lỗi trong “' + title + '”: ' + String(ex.error).slice(0, 120), 6000);
+      invoke('notify_user', { title: 'Dyllo Agent gặp lỗi', body: title + ': ' + String(ex.error).slice(0, 140) }).catch(() => {});
+    }
+  } else if (bg) {
+    toast('Xong: ' + title, 5000);
+    invoke('notify_user', { title: 'Dyllo Agent đã trả lời xong', body: title }).catch(() => {});
+  } else {
+    toast('Dyllo Agent đã trả lời xong');
+  }
+}
+
 function handleEvent(ev) {
   if (!ev || !ev.type) return;
-  const chat = chats.find((c) => c.id === activeChatId);
-  const ex = chat && chat.exchanges[activeExIndex];
   if (ev.type === 'confirm_request') {
-    if (ev.chat_id && activeChatId && ev.chat_id !== activeChatId) return;
-    showConfirm(ev.command);
+    enqueuePrompt({ type: 'confirm', command: ev.command || '', reason: ev.reason || '', chatId: ev.chat_id || '', requestId: ev.request_id });
     return;
   }
   if (ev.type === 'ask_request') {
-    if (ev.chat_id && activeChatId && ev.chat_id !== activeChatId) return;
-    showAsk(ev.question || '', ev.options || []);
-    return;
-  }
-  if (ev.type === 'web_preview') {
-    if (ev.chat_id && activeChatId && ev.chat_id !== activeChatId) return;
-    openWebTab(ev.url || '');
+    enqueuePrompt({ type: 'ask', question: ev.question || '', options: ev.options || [], chatId: ev.chat_id || '', requestId: ev.request_id });
     return;
   }
   if (ev.type === 'update') {
@@ -1486,8 +1917,16 @@ function handleEvent(ev) {
     if (ev.notify && ev.message) toast(ev.message, 9000);
     return;
   }
-  if (ev.chat_id && activeChatId && ev.chat_id !== activeChatId) return;
-  if (!chat || !ex) return;
+  const targetId = ev.chat_id || activeChatId || currentChatId;
+  const chat = chats.find((c) => c.id === targetId) || chats.find((c) => c.id === currentChatId);
+  if (!chat) return;
+  const ex = chat.exchanges.slice().reverse().find((x) => !x.done && !x.error) || chat.exchanges[chat.exchanges.length - 1];
+  if (!ex) return;
+  const isActive = chat.id === currentChatId;
+  if (ev.type === 'web_preview') {
+    if (isActive) openWebTab(ev.url || '');
+    return;
+  }
   switch (ev.type) {
     case 'reasoning':
       ex.steps.push({ type: 'reasoning', text: ev.text || '' });
@@ -1514,12 +1953,31 @@ function handleEvent(ev) {
       }
       break;
     }
+    case 'subagent_start':
+      ex.subagents = ex.subagents || [];
+      ex.subagents.push({ id: ev.id || '', role: ev.role || 'general', task: ev.task || '', status: 'running', note: 'Đang khởi động…', ok: false, report: '' });
+      break;
+    case 'subagent_update': {
+      const s = (ex.subagents || []).find((x) => x.id === ev.id);
+      if (s && s.status === 'running' && ev.note) s.note = ev.note;
+      break;
+    }
+    case 'subagent_end': {
+      const s = (ex.subagents || []).find((x) => x.id === ev.id);
+      if (s) {
+        s.status = 'done';
+        s.ok = !!ev.ok;
+        s.report = ev.report || '';
+        s.note = '';
+      }
+      break;
+    }
     case 'usage': {
       const cost = typeof ev.cost_usd === 'number' ? ev.cost_usd : null;
       ex.tokens = { in: ev.tokens_in || 0, out: ev.tokens_out || 0, cost_usd: cost };
       const tt = chatTotal(chat);
       chat.tokens = { in: tt.in, out: tt.out, cost_usd: tt.cost };
-      updateUsage();
+      if (isActive) updateUsage();
       break;
     }
     case 'plan':
@@ -1535,24 +1993,26 @@ function handleEvent(ev) {
       } else {
         chat.changes.push({ path: ev.path, added: ev.added || 0, removed: ev.removed || 0 });
       }
-      refreshPanelSoon();
+      if (isActive) refreshPanelSoon();
       break;
     }
     case 'artifact': {
       chat.changes = chat.changes || [];
       if (!chat.changes.find((c) => c.path === ev.path)) chat.changes.push({ path: ev.path, added: 0, removed: 0 });
-      refreshPanelSoon();
-      openPreview(ev.path);
+      if (isActive) {
+        refreshPanelSoon();
+        openPreview(ev.path);
+      }
       break;
     }
     case 'tree_changed':
-      refreshPanelSoon();
+      if (isActive) refreshPanelSoon();
       break;
     case 'undo_ready':
       ex.undoId = ev.id || '';
       break;
     case 'history_compacted':
-      toast('Đã nén lịch sử trò chuyện để tiết kiệm token.', 4000);
+      if (isActive) toast('Đã nén lịch sử trò chuyện để tiết kiệm token.', 4000);
       break;
     case 'route':
       if (!ev.failed) ex.model = ev.model || '';
@@ -1571,22 +2031,22 @@ function handleEvent(ev) {
       break;
     case 'stopped':
       ex.stopped = true;
-      hideAsk();
+      clearPromptsForChat(chat.id);
       break;
     case 'done':
-      hideConfirm();
-      hideAsk();
-      running = false;
+      runningChats.delete(chat.id);
+      clearPromptsForChat(chat.id);
       ex.done = true;
-      ex.durationMs = Date.now() - ex.startedAt;
+      ex.durationMs = Date.now() - (ex.startedAt || Date.now());
       chat.updatedAt = Date.now();
       saveChats();
       renderSidebar();
-      updateComposer();
-      refreshPanelSoon();
+      if (isActive) updateComposer();
+      if (isActive) refreshPanelSoon();
+      notifyChatDone(chat, ex);
       break;
   }
-  renderMessages();
+  if (isActive) renderMessages();
 }
 
 /* ------------------------------------------------------------------ */
@@ -1764,6 +2224,12 @@ function bindUi() {
   });
 
   $('#chat-list').onclick = (e) => {
+    const stop = e.target.closest('.ci-stop');
+    if (stop) {
+      e.stopPropagation();
+      stopChat(stop.dataset.stop);
+      return;
+    }
     const head = e.target.closest('.proj-head');
     if (head) { openProject(head.dataset.root); return; }
     const item = e.target.closest('.chat-item');
@@ -1797,8 +2263,9 @@ function bindUi() {
     } else if (btn.dataset.act === 'delete') {
       const ok = await askConfirm('Xoá cuộc trò chuyện?', '“' + (chat.title || 'Cuộc trò chuyện') + '” sẽ bị xoá khỏi lịch sử. Bạn không thể hoàn tác.', 'Xoá');
       if (ok) {
+        if (isChatRunning(chat.id)) { stopChat(chat.id); runningChats.delete(chat.id); }
         chats = chats.filter((c) => c.id !== chat.id);
-        if (currentChatId === chat.id) { currentChatId = null; previewPath = null; }
+        if (currentChatId === chat.id) { currentChatId = null; activeChatId = null; previewPath = null; }
         saveChats();
         renderAll();
         toast('Đã xoá cuộc trò chuyện');
@@ -1853,9 +2320,22 @@ function bindUi() {
     onSend();
   };
   $('#messages').onclick = async (e) => {
+    const subStop = e.target.closest('[data-sub-stop]');
+    if (subStop) {
+      const id = subStop.dataset.subStop;
+      subStop.disabled = true;
+      invoke('stop_subagent', { id }).catch(() => {});
+      const ch = currentChat();
+      for (const x of ((ch && ch.exchanges) || [])) {
+        const s = (x.subagents || []).find((y) => y.id === id);
+        if (s && s.status === 'running') s.note = 'Đang dừng…';
+      }
+      renderMessages();
+      return;
+    }
     const chip = e.target.closest('.sugg-chip');
     if (chip) {
-      if (running) return;
+      if (isChatRunning(currentChatId)) return;
       $('#input').value = chip.dataset.prompt || '';
       autoGrow();
       updateComposer();
@@ -2045,8 +2525,8 @@ function bindUi() {
   };
 
   /* Xac nhan lenh */
-  $('#confirm-allow').onclick = () => { hideConfirm(); invoke('answer_confirm', { ok: true }); };
-  $('#confirm-deny').onclick = () => { hideConfirm(); invoke('answer_confirm', { ok: false }); };
+  $('#confirm-allow').onclick = () => finishConfirm(true);
+  $('#confirm-deny').onclick = () => finishConfirm(false);
 
   /* Hoi nguoi dung */
   $('#ask-skip').onclick = () => sendAskAnswer('');
@@ -2162,6 +2642,49 @@ function bindUi() {
     const msg = $('#mcp-msg');
     if (msg) msg.textContent = 'Đã lưu "' + r.name + '". Server tự khởi động ở lượt chat sau.';
   };
+  /* Ky nang & luat trong Cai dat */
+  $('#skill-save').onclick = saveSkillForm;
+  $('#skill-cancel').onclick = resetSkillForm;
+  $('#skill-list').onchange = (e) => {
+    const cb = e.target.closest('[data-skill-toggle]');
+    if (!cb) return;
+    toggleSkill(+cb.dataset.skillToggle, cb.checked);
+  };
+  $('#skill-list').onclick = (e) => {
+    const ed = e.target.closest('[data-skill-edit]');
+    if (ed) {
+      const s = skillsState[+ed.dataset.skillEdit];
+      if (s) fillSkillForm(s);
+      return;
+    }
+    const del = e.target.closest('[data-skill-del]');
+    if (del) deleteSkillByIndex(+del.dataset.skillDel);
+  };
+  $('#rule-save').onclick = saveRuleForm;
+  $('#rule-cancel').onclick = resetRuleForm;
+  $('#rule-test').onclick = testCurrentRule;
+  $('#rule-list').onchange = (e) => {
+    const cb = e.target.closest('[data-rule-toggle]');
+    if (!cb) return;
+    const parts = String(cb.dataset.ruleToggle || '').split(':');
+    if (parts.length === 2) toggleRule(parts[0], +parts[1], cb.checked);
+  };
+  $('#rule-list').onclick = (e) => {
+    const ed = e.target.closest('[data-rule-edit]');
+    if (ed) {
+      const parts = String(ed.dataset.ruleEdit || '').split(':');
+      if (parts.length === 2) {
+        const items = sourceItems(parts[0]);
+        if (items[+parts[1]]) fillRuleForm(items[+parts[1]], parts[0], +parts[1]);
+      }
+      return;
+    }
+    const del = e.target.closest('[data-rule-del]');
+    if (del) {
+      const parts = String(del.dataset.ruleDel || '').split(':');
+      if (parts.length === 2) deleteRuleByIndex(parts[0], +parts[1]);
+    }
+  };
   $('#web-copy').onclick = async () => {
     const link = webInfo.tunnel ? webInfo.tunnel + '/t/' + webInfo.token : (webInfo.lan || webInfo.local);
     const ok = await copyText(link);
@@ -2274,8 +2797,12 @@ async function boot() {
   bindUi();
   await listen('dyllo-event', (e) => handleEvent(e.payload));
   await syncChatsFromBackend();
+  try {
+    const ids = await invoke('get_running');
+    (ids || []).forEach((id) => { if (id) runningChats.add(id); });
+  } catch (e) {}
   await listen('chats_changed', async () => {
-    if (running) return;
+    if (runningChats.size) return;
     try {
       const list = await invoke('load_chats');
       if (Array.isArray(list)) {

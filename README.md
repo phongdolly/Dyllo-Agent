@@ -12,7 +12,9 @@ Dyllo Agent có thể:
 - Chạy lệnh shell (mặc định hỏi bạn trước)
 - Gọi nhiều công cụ cùng lúc; chạy lệnh nền dài hạn (máy chủ web, theo dõi tệp) có mã `bg1`, `bg2`… để xem lại output và dừng
 - Sửa mã xong thì tự xem lại thay đổi (`review_changes`), tự chạy kiểm tra (`run_checks`: build, kiểm kiểu, lint hoặc test) và thử lại khi kiểm tra lỗi
-- Luật tự động trước hoặc sau mỗi thao tác, đọc từ tệp cấu hình `rules.json` (xem mục “Luật tự động” bên dưới)
+- Luật tự động trước hoặc sau mỗi thao tác, đọc từ tệp cấu hình `rules.json` (xem mục “Luật tự động” bên dưới); thêm, sửa, bật/tắt, xoá và **thử luật** ngay trong **Cài đặt**
+- Bảo mật: API Key được mã hoá bằng Windows DPAPI; lệnh shell nguy hiểm luôn bị chặn; lệnh rủi ro hoặc chạm đường dẫn ngoài dự án luôn hỏi lại (kể cả khi bật Tự chạy lệnh)
+- Nhiều cuộc trò chuyện chạy song song, mỗi cuộc có nút dừng riêng và báo khi xong
 - Đọc luồng chat khác: `list_chats` để xem danh sách, `read_chat` để đọc nội dung một cuộc trò chuyện đã lưu
 - Tạo tài liệu: Word `.docx` (`create_document`), Excel `.xlsx` (`create_spreadsheet`), PDF (`create_pdf`) và slide PowerPoint `.pptx` (`create_slides`), có khung xem trước ngay trong app
 - Gợi ý bước tiếp theo: sau mỗi câu trả lời có 3–4 nút gợi ý bấm nhanh, kèm nút đánh giá tốt/chưa tốt, trả lời lại và sao chép câu trả lời
@@ -157,7 +159,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.17.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.18.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -195,7 +197,8 @@ App cần WebView2. Windows 11 đã có sẵn. Windows 10 thường cũng có; n
 - Nút chọn **model** trong ô nhập: bấm để đổi model nhanh.
 - Nút **kẹp giấy**: mở menu **Tải tệp lên** hoặc **Tải thư mục lên** để gửi kèm tệp, ảnh hoặc cả thư mục cho Dyllo Agent. Tệp chữ được đọc nội dung và gửi kèm; thư mục được gửi cây thư mục và nội dung các tệp chữ (bỏ qua `node_modules`, `.git`, `target`...).
 - **Dán ảnh**: sao chép ảnh (ví dụ chụp màn hình), bấm vào ô nhập rồi nhấn `Ctrl+V`. Ảnh hiện thành thẻ nhỏ trong ô nhập; bấm **×** để bỏ. Ảnh được lưu ở `%APPDATA%\Dyllo Agent\attachments` và gửi cho model dưới dạng ảnh; nếu model không nhận ảnh, Dyllo Agent tự gửi đường dẫn ảnh dạng chữ.
-- Ô **Tự chạy lệnh**: nếu bật, Dyllo Agent chạy lệnh shell mà không hỏi. Mặc định là hỏi trước: app hiện hộp thoại **Dyllo Agent hỏi** để bạn **Cho phép chạy** hoặc **Từ chối**.
+- Ô **Tự chạy lệnh**: nếu bật, Dyllo Agent tự chạy lệnh shell thường mà không hỏi. Lệnh **rủi ro** (xoá đệ quy, sửa registry, đổi quyền, `git reset --hard`, `git push --force`, đăng gói, tải và chạy script từ mạng…) và lệnh **chạm đường dẫn ngoài thư mục dự án** luôn hiện hộp thoại **Dyllo Agent hỏi** kèm lý do, kể cả khi đã bật Tự chạy lệnh. Lệnh **nguy hiểm** (định dạng ổ đĩa, tắt máy, xoá toàn bộ ổ C, `reg delete HKLM`, fork bomb…) luôn bị chặn và agent được báo lý do.
+- **Nhiều chat chạy song song**: mỗi cuộc trò chuyện có trạng thái chạy riêng. Bạn có thể chuyển sang chat khác hoặc tạo chat mới trong lúc chat cũ đang chạy. Chat đang chạy có chấm xanh và nút dừng nhỏ trong thanh bên; nút gửi đổi thành nút dừng cho chat đang mở. Khi một chat chạy nền xong, app hiện toast và thông báo Windows. Hộp thoại xác nhận / câu hỏi ghi rõ đến từ cuộc trò chuyện nào; nhiều yêu cầu được xếp hàng lần lượt.
 - Khi Dyllo Agent làm việc, nút gửi thành nút **■** để dừng giữa chừng.
 - Mỗi bước công cụ hiện thành thẻ (Xem thư mục, Đọc tệp, Ghi tệp, Sửa tệp, Chạy lệnh). Bấm để xem tham số và kết quả.
 - Thẻ **Suy nghĩ của Dyllo Agent** hiện phần suy nghĩ của model (thu gọn sẵn). Bấm để mở.
@@ -224,9 +227,10 @@ App lưu lịch sử trong `%APPDATA%\Dyllo Agent\chats.json`. Lịch sử dùng
 
 **Kỹ năng, MCP, agent con, bộ định tuyến model**
 
-- **Kỹ năng**: đặt tệp `.md` trong `<dự án>\.dyllo\skills\` hoặc `%APPDATA%\Dyllo Agent\skills\`. Phần đầu tệp có `name:` và `description:` giữa hai dòng `---`, sau đó là hướng dẫn. Agent gọi `use_skill` khi việc khớp mô tả.
+- **Kỹ năng**: quản lý ngay trong **Cài đặt → KỸ NĂNG (SKILLS)**: thêm, sửa, bật/tắt, xoá cho **Mọi dự án** (`%APPDATA%\Dyllo Agent\skills\`) hoặc **Chỉ dự án này** (`<dự án>\.dyllo\skills\`). Vẫn có thể sửa tệp `.md` trực tiếp: phần đầu giữa hai dòng `---` có `name:`, `description:` và `enabled: false` (tuỳ chọn, để tắt), sau đó là hướng dẫn. Chỉ kỹ năng đang bật được đưa cho agent; agent gọi `use_skill` khi việc khớp mô tả.
+- **Luật tự động**: quản lý ngay trong **Cài đặt → LUẬT TỰ ĐỘNG (RULES)**: thêm, sửa, bật/tắt, xoá luật cho mọi dự án hoặc riêng dự án; mục **THỬ LUẬT** cho nhập tên công cụ và tham số JSON để xem luật có khớp không và sẽ làm gì, không cần chạy agent. Tệp luật có thêm trường `enabled` (hoặc `disabled`). Lệnh `run` của luật vẫn bị chặn nếu nguy hiểm và hỏi lại nếu rủi ro/ra ngoài dự án.
 - **MCP**: quản lý trong **Cài đặt → MCP** (bật/tắt, sửa, xoá, mẫu nhanh) hoặc sửa trực tiếp `%APPDATA%\Dyllo Agent\mcp.json`, mục `servers` gồm `command`, `args`, `env`, `disabled` (tuỳ chọn). Công cụ MCP hiện với agent dưới tên `mcp__<server>__<tool>`.
-- **Agent con**: agent gọi `spawn_subagent(task)` để tách việc tìm kiếm/đọc nhiều tệp sang ngữ cảnh riêng.
+- **Agent con**: agent gọi `spawn_subagent(task, role)` với vai trò `general` (mọi công cụ), `researcher` (chỉ nghiên cứu web, không sửa tệp/chạy lệnh), `tester` (đọc và chạy kiểm tra, không sửa tệp), `reader` (chỉ đọc tệp dự án). Tối đa 4 agent con chạy song song trong một cuộc trò chuyện. Mỗi agent con hiện thẻ tiến độ trong chat (vai trò, việc đang làm, nút dừng riêng); dừng cuộc trò chuyện sẽ dừng tất cả agent con của nó.
 - **Bộ định tuyến**: chọn model **Tự động (router)** trong bảng model hoặc nhập `auto` trong Cài đặt. Agent tự chọn model rẻ/nhanh cho việc thường, model mạnh cho việc khó, model nhìn ảnh khi có ảnh, và tự thử model khác khi lỗi.
 
 ## Cấu hình và bảo mật
@@ -234,7 +238,8 @@ App lưu lịch sử trong `%APPDATA%\Dyllo Agent\chats.json`. Lịch sử dùng
 - Cấu hình nằm ở `%APPDATA%\Dyllo Agent\config.json` trên máy bạn. Key không bị đưa lên GitHub.
 - Có thể cấu hình bằng biến môi trường thay vì tệp: `DYLLO_API_KEY`, `DYLLO_BASE_URL`, `DYLLO_MODEL`.
 - Dyllo Agent chỉ đọc và ghi tệp bên trong thư mục làm việc. Đường dẫn ra ngoài sẽ bị từ chối.
-- Lệnh shell luôn hỏi trước, trừ khi bạn bật **Tự chạy lệnh**.
+- Lệnh shell thường hỏi trước, trừ khi bạn bật **Tự chạy lệnh**. Lệnh rủi ro hoặc chạm đường dẫn ngoài dự án luôn hỏi lại kèm lý do; lệnh nguy hiểm luôn bị chặn.
+- API Key được mã hoá khi lưu bằng Windows DPAPI (`dpapi:` + dữ liệu mã hoá trong `config.json`), chỉ tài khoản Windows hiện tại giải mã được. Key cũ dạng chữ thường tự được mã hoá lại khi app khởi động. App không in key ra chat hay nhật ký.
 - Agent có thể sửa hoặc ghi đè tệp. Nên commit hoặc sao lưu trước khi giao việc lớn.
 - App chỉ gửi dữ liệu tới API bạn đã cấu hình. Không gửi đi nơi nào khác.
 
@@ -257,7 +262,7 @@ Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
 - App dùng thêm dịch vụ ảnh miễn phí Pollinations khi tạo ảnh (chỉ gửi câu lệnh mô tả ảnh tới `image.pollinations.ai`)
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.17.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.18.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

@@ -1,8 +1,8 @@
 // Dyllo Agent - may chu web noi bo (chay trong app) + cau noi ra internet mien phi (SSH).
 
 use crate::{
-    bus_subscribe, clean_reasoning, emit, fetch_models_impl, kill_tree, load_config,
-    persist_chats, run_agent, save_config, set_run_chat, AppState, VERSION,
+    answer_confirm_for, answer_question_for, bus_subscribe, cancel_subagent, clean_reasoning, emit,
+    fetch_models_impl, load_config, persist_chats, run_agent, save_config, AppState, VERSION,
 };
 use serde_json::{json, Value};
 use std::collections::HashMap;
@@ -10,7 +10,6 @@ use std::io::{Read, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
-use std::sync::atomic::Ordering;
 use std::sync::{mpsc, Mutex, OnceLock};
 use std::thread;
 use std::time::{Duration, Instant};
@@ -400,7 +399,8 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
                 "roots": roots,
                 "model": cfg.model,
                 "reasoning": cfg.reasoning,
-                "running": state.inner.running.load(Ordering::SeqCst),
+                "running": !state.running_chat_ids().is_empty(),
+                "running_chats": state.running_chat_ids(),
                 "chats": brief
             }),
         );
@@ -491,11 +491,11 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
     }
 
     if req.method == "POST" && path == "/api/send" {
-        if state.inner.running.load(Ordering::SeqCst) {
-            respond_json(stream, 409, &json!({"error": "Dyllo Agent đang bận. Đợi xong hoặc bấm dừng trước."}));
+        let chat_id = body.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        if chat_id.is_empty() {
+            respond_json(stream, 400, &json!({"error": "Thiếu chat_id."}));
             return;
         }
-        let chat_id = body.get("chat_id").and_then(|v| v.as_str()).unwrap_or("").to_string();
         let text = body.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
         if text.is_empty() {
             respond_json(stream, 400, &json!({"error": "Tin nhắn trống."}));
@@ -529,41 +529,55 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
             None => crate::current_root(&state),
         };
         *state.inner.root.lock().unwrap() = root.clone();
-        set_run_chat(&chat_id);
+        let ctx = match state.start_run(&chat_id) {
+            Ok(c) => c,
+            Err(e) => {
+                respond_json(stream, 409, &json!({"error": e}));
+                return;
+            }
+        };
         let st = state.clone();
         thread::spawn(move || {
-            run_agent(None, st, cfg, root, history, text, Vec::new(), auto_approve);
+            run_agent(None, st, cfg, root, history, text, Vec::new(), auto_approve, ctx);
         });
         respond_json(stream, 200, &json!({"ok": true}));
         return;
     }
 
     if req.method == "POST" && path == "/api/stop" {
-        state.inner.stop.store(true, Ordering::SeqCst);
-        let pid = *state.inner.child_pid.lock().unwrap();
-        if let Some(p) = pid {
-            kill_tree(p);
+        match body.get("chat_id").and_then(|v| v.as_str()).map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+            Some(cid) => state.cancel_run(&cid),
+            None => {
+                for cid in state.running_chat_ids() {
+                    state.cancel_run(&cid);
+                }
+            }
         }
         respond_json(stream, 200, &json!({"ok": true}));
         return;
     }
 
+    if req.method == "POST" && path == "/api/subagent/stop" {
+        let id = body.get("id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+        let stopped = !id.is_empty() && cancel_subagent(&id);
+        respond_json(stream, 200, &json!({"ok": stopped}));
+        return;
+    }
+
     if req.method == "POST" && path == "/api/confirm" {
         let ok = body.get("ok").and_then(|v| v.as_bool()).unwrap_or(false);
-        let sender = state.inner.confirm_tx.lock().unwrap().take();
-        if let Some(tx) = sender {
-            let _ = tx.send(ok);
-        }
+        let chat_id = body.get("chat_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let request_id = body.get("request_id").and_then(|v| v.as_u64());
+        answer_confirm_for(&state, chat_id.as_deref(), request_id, ok);
         respond_json(stream, 200, &json!({"ok": true}));
         return;
     }
 
     if req.method == "POST" && path == "/api/answer" {
         let answer = body.get("answer").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let sender = state.inner.ask_tx.lock().unwrap().take();
-        if let Some(tx) = sender {
-            let _ = tx.send(answer);
-        }
+        let chat_id = body.get("chat_id").and_then(|v| v.as_str()).map(|s| s.to_string());
+        let request_id = body.get("request_id").and_then(|v| v.as_u64());
+        answer_question_for(&state, chat_id.as_deref(), request_id, answer);
         respond_json(stream, 200, &json!({"ok": true}));
         return;
     }

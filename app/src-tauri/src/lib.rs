@@ -3,6 +3,8 @@
 
 use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
+use std::cell::RefCell;
+use std::collections::HashMap;
 use std::fs;
 use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ mod mcp;
 mod net;
 mod server;
 
-const VERSION: &str = "1.17.0";
+const VERSION: &str = "1.18.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -138,8 +140,137 @@ fn home_dir() -> PathBuf {
         .unwrap_or_else(|_| PathBuf::from("."))
 }
 
+fn hex_enc(data: &[u8]) -> String {
+    let mut out = String::with_capacity(data.len() * 2);
+    for b in data {
+        out.push_str(&format!("{:02x}", b));
+    }
+    out
+}
+
+fn hex_dec(s: &str) -> Option<Vec<u8>> {
+    let b = s.as_bytes();
+    if b.len() % 2 != 0 {
+        return None;
+    }
+    let mut out = Vec::with_capacity(b.len() / 2);
+    for pair in b.chunks(2) {
+        let hi = (pair[0] as char).to_digit(16)?;
+        let lo = (pair[1] as char).to_digit(16)?;
+        out.push(((hi << 4) | lo) as u8);
+    }
+    Some(out)
+}
+
+#[cfg(windows)]
+mod dpapi {
+    use std::ffi::c_void;
+
+    #[repr(C)]
+    struct DataBlob {
+        cb_data: u32,
+        pb_data: *mut u8,
+    }
+
+    #[link(name = "crypt32")]
+    extern "system" {
+        fn CryptProtectData(
+            p_data_in: *const DataBlob,
+            sz_data_descr: *const u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+        fn CryptUnprotectData(
+            p_data_in: *const DataBlob,
+            ppsz_data_descr: *mut *mut u16,
+            p_optional_entropy: *const DataBlob,
+            pv_reserved: *mut c_void,
+            p_prompt_struct: *mut c_void,
+            dw_flags: u32,
+            p_data_out: *mut DataBlob,
+        ) -> i32;
+    }
+
+    #[link(name = "kernel32")]
+    extern "system" {
+        fn LocalFree(h_mem: *mut c_void) -> *mut c_void;
+    }
+
+    pub fn protect(data: &[u8]) -> Option<Vec<u8>> {
+        let input = DataBlob { cb_data: data.len() as u32, pb_data: data.as_ptr() as *mut u8 };
+        let mut out = DataBlob { cb_data: 0, pb_data: std::ptr::null_mut() };
+        let ok = unsafe {
+            CryptProtectData(&input, std::ptr::null(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0x1, &mut out)
+        };
+        if ok == 0 || out.pb_data.is_null() {
+            return None;
+        }
+        let result = unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec() };
+        unsafe {
+            LocalFree(out.pb_data as *mut c_void);
+        }
+        Some(result)
+    }
+
+    pub fn unprotect(data: &[u8]) -> Option<Vec<u8>> {
+        let input = DataBlob { cb_data: data.len() as u32, pb_data: data.as_ptr() as *mut u8 };
+        let mut out = DataBlob { cb_data: 0, pb_data: std::ptr::null_mut() };
+        let ok = unsafe {
+            CryptUnprotectData(&input, std::ptr::null_mut(), std::ptr::null(), std::ptr::null_mut(), std::ptr::null_mut(), 0x1, &mut out)
+        };
+        if ok == 0 || out.pb_data.is_null() {
+            return None;
+        }
+        let result = unsafe { std::slice::from_raw_parts(out.pb_data, out.cb_data as usize).to_vec() };
+        unsafe {
+            LocalFree(out.pb_data as *mut c_void);
+        }
+        Some(result)
+    }
+}
+
+const KEY_PREFIX: &str = "dpapi:";
+
+fn protect_key(plain: &str) -> Result<String, String> {
+    let plain = plain.trim();
+    if plain.is_empty() {
+        return Ok(String::new());
+    }
+    #[cfg(windows)]
+    {
+        let bytes = dpapi::protect(plain.as_bytes())
+            .ok_or_else(|| "Không mã hoá được API key bằng Windows. Thử lại hoặc kiểm tra quyền tài khoản.".to_string())?;
+        return Ok(format!("{KEY_PREFIX}{}", hex_enc(&bytes)));
+    }
+    #[cfg(not(windows))]
+    {
+        Ok(plain.to_string())
+    }
+}
+
+fn unprotect_key(stored: &str) -> String {
+    let stored = stored.trim();
+    if stored.is_empty() {
+        return String::new();
+    }
+    if let Some(hex) = stored.strip_prefix(KEY_PREFIX) {
+        #[cfg(windows)]
+        {
+            if let Some(bytes) = hex_dec(hex).and_then(|d| dpapi::unprotect(&d)) {
+                return String::from_utf8_lossy(&bytes).trim().to_string();
+            }
+        }
+        return String::new();
+    }
+    stored.to_string()
+}
+
 fn load_config() -> Config {
     let mut cfg = Config::default();
+    let mut needs_encrypt = false;
     if let Ok(raw) = fs::read_to_string(config_path()) {
         if let Ok(data) = serde_json::from_str::<Value>(&raw) {
             if let Some(v) = data.get("base_url").and_then(|v| v.as_str()) {
@@ -149,7 +280,8 @@ fn load_config() -> Config {
             }
             if let Some(v) = data.get("api_key").and_then(|v| v.as_str()) {
                 if !v.trim().is_empty() {
-                    cfg.api_key = v.trim().to_string();
+                    needs_encrypt = !v.trim().starts_with(KEY_PREFIX);
+                    cfg.api_key = unprotect_key(v);
                 }
             }
             if let Some(v) = data.get("model").and_then(|v| v.as_str()) {
@@ -185,6 +317,9 @@ fn load_config() -> Config {
             }
         }
     }
+    if needs_encrypt && !cfg.api_key.is_empty() {
+        let _ = save_config(&cfg);
+    }
     if cfg.web_token.is_empty() {
         cfg.web_token = gen_token();
         let _ = save_config(&cfg);
@@ -210,9 +345,10 @@ fn load_config() -> Config {
 fn save_config(cfg: &Config) -> Result<(), String> {
     let dir = config_dir();
     fs::create_dir_all(&dir).map_err(|e| format!("Không tạo được thư mục cấu hình: {e}"))?;
+    let stored_key = protect_key(&cfg.api_key)?;
     let data = json!({
         "base_url": if cfg.base_url.trim().is_empty() { DEFAULT_BASE_URL } else { cfg.base_url.trim() },
-        "api_key": cfg.api_key.trim(),
+        "api_key": stored_key,
         "model": cfg.model.trim(),
         "reasoning": cfg.reasoning.trim(),
         "root": cfg.root.trim(),
@@ -253,16 +389,65 @@ struct RunUndo {
     seq: u32,
 }
 
+struct PendingPrompt<T> {
+    id: u64,
+    tx: mpsc::Sender<T>,
+}
+
+#[derive(Clone)]
+struct RunCtx {
+    chat_id: String,
+    stop: Arc<AtomicBool>,
+    child_pid: Arc<Mutex<Option<u32>>>,
+    confirm: Arc<Mutex<Option<PendingPrompt<bool>>>>,
+    ask: Arc<Mutex<Option<PendingPrompt<String>>>>,
+    prompt_lock: Arc<Mutex<()>>,
+    changes: Arc<Mutex<Vec<FileChange>>>,
+    undo: Arc<Mutex<Option<RunUndo>>>,
+    approvals: Arc<Mutex<Vec<String>>>,
+    prompt_seq: Arc<AtomicU64>,
+}
+
+impl RunCtx {
+    fn new(chat_id: String) -> Self {
+        Self {
+            chat_id,
+            stop: Arc::new(AtomicBool::new(false)),
+            child_pid: Arc::new(Mutex::new(None)),
+            confirm: Arc::new(Mutex::new(None)),
+            ask: Arc::new(Mutex::new(None)),
+            prompt_lock: Arc::new(Mutex::new(())),
+            changes: Arc::new(Mutex::new(Vec::new())),
+            undo: Arc::new(Mutex::new(None)),
+            approvals: Arc::new(Mutex::new(Vec::new())),
+            prompt_seq: Arc::new(AtomicU64::new(0)),
+        }
+    }
+
+    fn next_prompt_id(&self) -> u64 {
+        self.prompt_seq.fetch_add(1, Ordering::SeqCst) + 1
+    }
+
+    fn approve_command(&self, command: &str) {
+        self.approvals.lock().unwrap().push(command.trim().to_string());
+    }
+
+    fn take_command_approval(&self, command: &str) -> bool {
+        let mut list = self.approvals.lock().unwrap();
+        let cmd = command.trim();
+        if let Some(pos) = list.iter().position(|x| x == cmd) {
+            list.remove(pos);
+            true
+        } else {
+            false
+        }
+    }
+}
+
 struct Inner {
     root: Mutex<PathBuf>,
-    stop: AtomicBool,
-    running: AtomicBool,
-    confirm_tx: Mutex<Option<mpsc::Sender<bool>>>,
-    ask_tx: Mutex<Option<mpsc::Sender<String>>>,
-    child_pid: Mutex<Option<u32>>,
     chats: Mutex<Vec<Value>>,
-    changes: Mutex<Vec<FileChange>>,
-    undo: Mutex<Option<RunUndo>>,
+    runs: Mutex<HashMap<String, RunCtx>>,
 }
 
 #[derive(Clone)]
@@ -270,9 +455,64 @@ struct AppState {
     inner: Arc<Inner>,
 }
 
+thread_local! {
+    static CURRENT_RUN: RefCell<Option<RunCtx>> = RefCell::new(None);
+    static CURRENT_SUB: RefCell<Option<SubHandle>> = RefCell::new(None);
+}
+
+fn current_run() -> Option<RunCtx> {
+    CURRENT_RUN.with(|c| c.borrow().clone())
+}
+
+#[derive(Clone)]
+struct SubHandle {
+    stop: Arc<AtomicBool>,
+    pid: Arc<Mutex<Option<u32>>>,
+}
+
+fn current_sub() -> Option<SubHandle> {
+    CURRENT_SUB.with(|c| c.borrow().clone())
+}
+
+fn run_stopped(ctx: &RunCtx) -> bool {
+    if ctx.stop.load(Ordering::SeqCst) {
+        return true;
+    }
+    current_sub().map(|s| s.stop.load(Ordering::SeqCst)).unwrap_or(false)
+}
+
+struct CtxScope {
+    prev: Option<RunCtx>,
+    prev_sub: Option<SubHandle>,
+}
+
+impl CtxScope {
+    fn enter(ctx: RunCtx) -> Self {
+        Self::enter_full(ctx, None)
+    }
+
+    fn enter_full(ctx: RunCtx, sub: Option<SubHandle>) -> Self {
+        let prev = CURRENT_RUN.with(|c| c.replace(Some(ctx)));
+        let prev_sub = CURRENT_SUB.with(|c| c.replace(sub));
+        Self { prev, prev_sub }
+    }
+}
+
+impl Drop for CtxScope {
+    fn drop(&mut self) {
+        let prev = self.prev.take();
+        let prev_sub = self.prev_sub.take();
+        CURRENT_RUN.with(|c| {
+            *c.borrow_mut() = prev;
+        });
+        CURRENT_SUB.with(|c| {
+            *c.borrow_mut() = prev_sub;
+        });
+    }
+}
+
 type BusSink = mpsc::Sender<String>;
 static BUS: OnceLock<Mutex<Vec<BusSink>>> = OnceLock::new();
-static RUN_CHAT: OnceLock<Mutex<String>> = OnceLock::new();
 
 fn bus() -> &'static Mutex<Vec<BusSink>> {
     BUS.get_or_init(|| Mutex::new(Vec::new()))
@@ -290,16 +530,13 @@ pub(crate) fn bus_broadcast(payload: &Value) {
     list.retain(|tx| tx.send(line.clone()).is_ok());
 }
 
-pub(crate) fn set_run_chat(id: &str) {
-    *RUN_CHAT.get_or_init(|| Mutex::new(String::new())).lock().unwrap() = id.to_string();
-}
-
 fn emit(app: Option<&AppHandle>, mut payload: Value) {
     let ty = payload.get("type").and_then(|v| v.as_str()).unwrap_or("").to_string();
     if payload.get("chat_id").is_none() && !ty.is_empty() && ty != "chats_changed" && ty != "tunnel" {
-        let cid = RUN_CHAT.get_or_init(|| Mutex::new(String::new())).lock().unwrap().clone();
-        if !cid.is_empty() {
-            payload["chat_id"] = json!(cid);
+        if let Some(ctx) = current_run() {
+            if !ctx.chat_id.is_empty() {
+                payload["chat_id"] = json!(ctx.chat_id);
+            }
         }
     }
     if let Some(a) = app {
@@ -310,6 +547,379 @@ fn emit(app: Option<&AppHandle>, mut payload: Value) {
 
 fn current_root(state: &AppState) -> PathBuf {
     state.inner.root.lock().unwrap().clone()
+}
+
+impl AppState {
+    fn start_run(&self, chat_id: &str) -> Result<RunCtx, String> {
+        let mut runs = self.inner.runs.lock().unwrap();
+        if runs.contains_key(chat_id) {
+            return Err("Cuộc trò chuyện này đang chạy. Đợi xong hoặc bấm dừng trước khi gửi tiếp.".into());
+        }
+        let ctx = RunCtx::new(chat_id.to_string());
+        runs.insert(chat_id.to_string(), ctx.clone());
+        Ok(ctx)
+    }
+
+    fn finish_run(&self, chat_id: &str) {
+        self.inner.runs.lock().unwrap().remove(chat_id);
+        cancel_subagents(chat_id);
+    }
+
+    fn get_run(&self, chat_id: &str) -> Option<RunCtx> {
+        self.inner.runs.lock().unwrap().get(chat_id).cloned()
+    }
+
+    fn running_chat_ids(&self) -> Vec<String> {
+        self.inner.runs.lock().unwrap().keys().cloned().collect()
+    }
+
+    fn cancel_run(&self, chat_id: &str) {
+        if let Some(ctx) = self.get_run(chat_id) {
+            ctx.stop.store(true, Ordering::SeqCst);
+            if let Some(pid) = *ctx.child_pid.lock().unwrap() {
+                kill_tree(pid);
+            }
+            cancel_subagents(chat_id);
+        }
+    }
+}
+
+struct RunCleanup {
+    inner: Arc<Inner>,
+    chat_id: String,
+}
+
+impl Drop for RunCleanup {
+    fn drop(&mut self) {
+        self.inner.runs.lock().unwrap().remove(&self.chat_id);
+        cancel_subagents(&self.chat_id);
+    }
+}
+
+// ---------------------------------------------------------------------------
+// Agent con: dang ky, gioi han, huy tung agent con
+// ---------------------------------------------------------------------------
+
+const MAX_SUBAGENTS_PER_CHAT: usize = 4;
+
+#[derive(Clone)]
+struct SubagentEntry {
+    id: String,
+    chat_id: String,
+    task: String,
+    stop: Arc<AtomicBool>,
+    pid: Arc<Mutex<Option<u32>>>,
+}
+
+static SUBAGENTS: OnceLock<Mutex<HashMap<String, SubagentEntry>>> = OnceLock::new();
+static SUB_SEQ: AtomicU64 = AtomicU64::new(0);
+
+fn subagents() -> &'static Mutex<HashMap<String, SubagentEntry>> {
+    SUBAGENTS.get_or_init(|| Mutex::new(HashMap::new()))
+}
+
+fn register_subagent(chat_id: &str, role: &str, task: &str) -> Result<(SubagentEntry, SubHandle), String> {
+    let mut map = subagents().lock().unwrap();
+    if map.values().filter(|s| s.chat_id == chat_id).count() >= MAX_SUBAGENTS_PER_CHAT {
+        return Err(format!(
+            "LỖI: đã đủ {MAX_SUBAGENTS_PER_CHAT} agent con chạy song song trong cuộc trò chuyện này. Đợi một agent con xong hoặc dừng bớt trước."
+        ));
+    }
+    let n = SUB_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
+    let id = format!("sub{n}");
+    let stop = Arc::new(AtomicBool::new(false));
+    let pid = Arc::new(Mutex::new(None));
+    let _ = role;
+    let entry = SubagentEntry {
+        id: id.clone(),
+        chat_id: chat_id.to_string(),
+        task: task.chars().take(200).collect(),
+        stop: stop.clone(),
+        pid: pid.clone(),
+    };
+    map.insert(id.clone(), entry.clone());
+    let handle = SubHandle { stop, pid };
+    Ok((entry, handle))
+}
+
+fn cancel_subagent(id: &str) -> bool {
+    let entry = subagents().lock().unwrap().get(id).cloned();
+    if let Some(e) = entry {
+        e.stop.store(true, Ordering::SeqCst);
+        if let Some(p) = *e.pid.lock().unwrap() {
+            kill_tree(p);
+        }
+        true
+    } else {
+        false
+    }
+}
+
+fn cancel_subagents(chat_id: &str) {
+    let list: Vec<SubagentEntry> = subagents()
+        .lock()
+        .unwrap()
+        .values()
+        .filter(|s| s.chat_id == chat_id)
+        .cloned()
+        .collect();
+    for e in list {
+        e.stop.store(true, Ordering::SeqCst);
+        if let Some(p) = *e.pid.lock().unwrap() {
+            kill_tree(p);
+        }
+    }
+}
+
+// ---------------------------------------------------------------------------
+// An toan lenh shell: chan lenh nguy hiem, hoi lai voi lenh rui ro / ra ngoai du an
+// ---------------------------------------------------------------------------
+
+enum CommandGuard {
+    Safe,
+    Confirm(String),
+    Block(String),
+}
+
+fn root_key(root: &Path) -> String {
+    let s = root.to_string_lossy().replace('/', "\\").to_lowercase();
+    s.trim_start_matches("\\\\?\\").trim_end_matches('\\').to_string()
+}
+
+fn find_outside_path(command: &str, root: &str) -> Option<String> {
+    let chars: Vec<char> = command.chars().collect();
+    let n = chars.len();
+    let stop_ch = |c: char| c.is_whitespace() || "\"';|&><".contains(c);
+    let mut i = 0usize;
+    while i < n {
+        // Duong dan Windows co o dia: C:\... hoac C:/...
+        if chars[i].is_ascii_alphabetic()
+            && i + 2 < n
+            && chars[i + 1] == ':'
+            && (chars[i + 2] == '\\' || chars[i + 2] == '/')
+            && (i == 0 || !chars[i - 1].is_ascii_alphanumeric())
+        {
+            let mut j = i;
+            while j < n && !stop_ch(chars[j]) {
+                j += 1;
+            }
+            let raw: String = chars[i..j].iter().collect();
+            let norm = raw.replace('/', "\\").to_lowercase();
+            let norm_trim = norm.trim_end_matches('\\');
+            let inside = norm_trim == root || norm.starts_with(&format!("{root}\\"));
+            if !inside {
+                return Some(raw);
+            }
+            i = j;
+            continue;
+        }
+        // Duong dan UNC: \\may\chia se
+        if chars[i] == '\\' && i + 1 < n && chars[i + 1] == '\\' && (i == 0 || stop_ch(chars[i - 1])) {
+            let mut j = i;
+            while j < n && !stop_ch(chars[j]) {
+                j += 1;
+            }
+            return Some(chars[i..j].iter().collect());
+        }
+        // Bien moi truong %...% (tru %cd%) hoac $HOME / $env:...
+        if chars[i] == '%' {
+            if let Some(end_rel) = chars[i + 1..].iter().position(|c| *c == '%') {
+                let var: String = chars[i..i + end_rel + 2].iter().collect();
+                if !var.eq_ignore_ascii_case("%cd%") && end_rel > 0 {
+                    return Some(var);
+                }
+                i = i + end_rel + 2;
+                continue;
+            }
+        }
+        if chars[i] == '$' {
+            let rest: String = chars[i..].iter().collect();
+            let low = rest.to_lowercase();
+            for pat in ["$home", "${home}", "$env:", "$userprofile", "$appdata", "$temp"] {
+                if low.starts_with(pat) {
+                    let mut j = i;
+                    while j < n && !stop_ch(chars[j]) {
+                        j += 1;
+                    }
+                    return Some(chars[i..j].iter().collect());
+                }
+            }
+        }
+        // ~ hoac ~/... hoac ~\...
+        if chars[i] == '~' && (i == 0 || stop_ch(chars[i - 1])) {
+            let mut j = i;
+            while j < n && !stop_ch(chars[j]) {
+                j += 1;
+            }
+            return Some(chars[i..j].iter().collect());
+        }
+        // Duong dan tuong doi di ra ngoai: .. / ..\ hoac token ".."
+        if chars[i] == '.' && i + 1 < n && chars[i + 1] == '.' && (i == 0 || stop_ch(chars[i - 1]) || chars[i - 1] == '/' || chars[i - 1] == '\\') {
+            let before_ok = i == 0 || stop_ch(chars[i - 1]);
+            let after = chars.get(i + 2).copied();
+            if before_ok && (after.is_none() || after.map(|c| c.is_whitespace() || c == '/' || c == '\\' || "\"';|&><".contains(c)).unwrap_or(true)) {
+                let mut j = i;
+                while j < n && !stop_ch(chars[j]) {
+                    j += 1;
+                }
+                return Some(chars[i..j].iter().collect());
+            }
+        }
+        // Duong dan kieu Git Bash /c/..., /mnt/..., /etc/...
+        for pat in ["/c/", "/mnt/", "/etc/", "/home/", "/users/", "/windows/", "/program files"] {
+            let rest: String = chars[i..].iter().collect();
+            if rest.to_lowercase().starts_with(pat) && (i == 0 || stop_ch(chars[i - 1]) || chars[i - 1] == '=') {
+                let mut j = i;
+                while j < n && !stop_ch(chars[j]) {
+                    j += 1;
+                }
+                let raw: String = chars[i..j].iter().collect();
+                return Some(raw);
+            }
+        }
+        i += 1;
+    }
+    None
+}
+
+fn command_guard(root: &Path, command: &str) -> CommandGuard {
+    let raw = command.trim();
+    if raw.is_empty() {
+        return CommandGuard::Safe;
+    }
+    let low = raw.to_lowercase();
+    let l = low.split_whitespace().collect::<Vec<_>>().join(" ");
+    let has = |needle: &str| l.contains(needle);
+    let block_list: &[(&str, &str)] = &[
+        ("format c:", "định dạng ổ đĩa C"),
+        ("format d:", "định dạng ổ đĩa D"),
+        ("format e:", "định dạng ổ đĩa E"),
+        ("diskpart", "quản lý và xoá phân vùng ổ đĩa"),
+        ("bcdedit", "sửa cấu hình khởi động Windows"),
+        ("vssadmin delete", "xoá bản sao lưu hệ thống"),
+        ("wbadmin delete", "xoá bản sao lưu hệ thống"),
+        ("cipher /w", "xoá an toàn dữ liệu ổ đĩa"),
+        ("wevtutil cl", "xoá nhật ký hệ thống"),
+        ("shutdown /s", "tắt máy"),
+        ("shutdown /r", "khởi động lại máy"),
+        ("shutdown -s", "tắt máy"),
+        ("shutdown -r", "khởi động lại máy"),
+        ("restart-computer", "khởi động lại máy"),
+        ("stop-computer", "tắt máy"),
+        ("del /f /s /q c:\\", "xoá toàn bộ ổ C"),
+        ("del /s /q c:\\", "xoá toàn bộ ổ C"),
+        ("rd /s /q c:\\", "xoá toàn bộ ổ C"),
+        ("rmdir /s /q c:\\", "xoá toàn bộ ổ C"),
+        ("takeown /f c:\\windows", "chiếm quyền tệp hệ thống Windows"),
+        ("icacls c:\\windows", "sửa quyền tệp hệ thống Windows"),
+        ("reg delete hklm", "xoá khoá registry hệ thống"),
+        ("reg delete hkcr", "xoá khoá registry hệ thống"),
+        ("reg delete hku", "xoá khoá registry người dùng"),
+        ("reg delete hkey_local_machine", "xoá khoá registry hệ thống"),
+        ("reg delete hkey_classes_root", "xoá khoá registry hệ thống"),
+        ("reg add hklm\\software\\microsoft\\windows\\currentversion\\run", "thêm chương trình tự khởi động cùng Windows"),
+        ("reg add hkcu\\software\\microsoft\\windows\\currentversion\\run", "thêm chương trình tự khởi động cùng Windows"),
+        ("\\\\.\\physicaldrive", "ghi trực tiếp vào ổ đĩa vật lý"),
+        ("mkfs", "định dạng phân vùng"),
+        ("dd if=", "ghi đè dữ liệu ở mức ổ đĩa"),
+        ("of=/dev/", "ghi trực tiếp vào thiết bị"),
+        (":(){ :|:& };:", "fork bomb làm treo máy"),
+        (":(){:|:&};:", "fork bomb làm treo máy"),
+    ];
+    for (needle, reason) in block_list {
+        if has(needle) {
+            return CommandGuard::Block((*reason).to_string());
+        }
+    }
+    // Xoá toàn bộ gốc: rm -rf /, rm -rf ~, rm -rf * ...
+    let recursive_rm = has("rm -rf") || has("rm -fr") || has("rm -r -") || (has("rm ") && (has(" -r ") || has(" -rf ") || l.ends_with(" -r")) && (has(" -f ") || has(" -rf ") || l.ends_with(" -f")));
+    if recursive_rm {
+        let tokens: Vec<&str> = l.split_whitespace().collect();
+        let dangerous_targets = ["/", "/*", "~", "~/", "$home", "${home}", "%userprofile%", "c:\\", "c:/", "*", ".", "./", ".\\"];
+        for t in tokens.iter().skip(1) {
+            let t = t.trim_matches(|c| c == '\"' || c == '\'');
+            if dangerous_targets.contains(&t) && l.starts_with("rm ") {
+                return CommandGuard::Block(format!("lệnh xoá toàn bộ thư mục hoặc ổ đĩa ({t})"));
+            }
+        }
+    }
+    if has("remove-item") && (has("-recurse") || has("-force")) {
+        let dangerous_targets = ["c:\\", "c:\\*", "/", "~", "*", "."];
+        if dangerous_targets.iter().any(|t| l.contains(&format!(" {t}")) || l.ends_with(t)) {
+            return CommandGuard::Block("xoá toàn bộ thư mục hoặc ổ đĩa".to_string());
+        }
+    }
+
+    let risky: &[(&str, &str)] = &[
+        ("rm -rf", "xoá thư mục vĩnh viễn, không hoàn tác được"),
+        ("rm -fr", "xoá thư mục vĩnh viễn, không hoàn tác được"),
+        ("rm -r", "xoá thư mục vĩnh viễn, không hoàn tác được"),
+        ("rm -f", "xoá tệp vĩnh viễn, không hoàn tác được"),
+        ("rmdir /s", "xoá thư mục và toàn bộ nội dung bên trong"),
+        ("rd /s", "xoá thư mục và toàn bộ nội dung bên trong"),
+        ("del /s", "xoá tệp trong thư mục và thư mục con"),
+        ("del /q", "xoá tệp không hỏi lại"),
+        ("del /f", "xoá tệp đang bị khoá hoặc chỉ đọc"),
+        ("erase /s", "xoá tệp trong thư mục và thư mục con"),
+        ("erase /q", "xoá tệp không hỏi lại"),
+        ("remove-item", "xoá tệp hoặc thư mục bằng PowerShell"),
+        ("runas", "chạy chương trình với quyền quản trị"),
+        ("-verb runas", "chạy chương trình với quyền quản trị"),
+        ("reg add", "sửa registry Windows"),
+        ("reg delete", "xoá khoá registry Windows"),
+        ("reg import", "nhập khoá registry Windows"),
+        ("net user", "thay đổi tài khoản người dùng Windows"),
+        ("net localgroup", "thay đổi nhóm người dùng Windows"),
+        ("sc config", "sửa dịch vụ hệ thống"),
+        ("sc delete", "xoá dịch vụ hệ thống"),
+        ("sc stop", "dừng dịch vụ hệ thống"),
+        ("sc create", "tạo dịch vụ hệ thống"),
+        ("netsh ", "sửa cấu hình mạng"),
+        ("wmic ", "sửa hoặc xem thông tin hệ thống qua WMI"),
+        ("schtasks", "tạo hoặc sửa tác vụ hẹn giờ"),
+        ("taskkill", "dừng chương trình đang chạy"),
+        ("takeown", "thay đổi chủ sở hữu tệp"),
+        ("icacls", "thay đổi quyền tệp"),
+        ("set-executionpolicy", "đổi chính sách chạy script PowerShell"),
+        ("setx ", "đổi biến môi trường người dùng"),
+        ("| sh", "tải và chạy script từ mạng"),
+        ("|sh", "tải và chạy script từ mạng"),
+        ("| bash", "tải và chạy script từ mạng"),
+        ("|bash", "tải và chạy script từ mạng"),
+        ("| iex", "tải và chạy script từ mạng"),
+        ("|iex", "tải và chạy script từ mạng"),
+        ("| powershell", "tải và chạy script từ mạng"),
+        ("|powershell", "tải và chạy script từ mạng"),
+        ("| cmd", "tải và chạy script từ mạng"),
+        ("invoke-expression", "chạy đoạn mã tải từ mạng"),
+        ("certutil -urlcache", "tải tệp từ mạng bằng công cụ hệ thống"),
+        ("git push --force", "ghi đè lịch sử trên kho từ xa"),
+        ("git push -f", "ghi đè lịch sử trên kho từ xa"),
+        ("git reset --hard", "xoá thay đổi chưa lưu trong dự án"),
+        ("git clean -f", "xoá tệp chưa được theo dõi trong dự án"),
+        ("git checkout -- ", "xoá thay đổi chưa lưu của tệp"),
+        ("git restore .", "xoá thay đổi chưa lưu trong dự án"),
+        ("git stash drop", "xoá bản lưu tạm thay đổi"),
+        ("git filter-branch", "viết lại toàn bộ lịch sử git"),
+        ("git branch -d", "xoá nhánh git"),
+        ("npm publish", "đăng gói lên npm"),
+        ("pnpm publish", "đăng gói lên npm"),
+        ("yarn publish", "đăng gói lên npm"),
+        ("cargo publish", "đăng gói lên crates.io"),
+        ("twine upload", "đăng gói lên PyPI"),
+        ("docker system prune", "xoá dữ liệu Docker"),
+        ("docker volume rm", "xoá dữ liệu Docker"),
+    ];
+    for (needle, reason) in risky {
+        if has(needle) {
+            return CommandGuard::Confirm((*reason).to_string());
+        }
+    }
+    let root = root_key(root);
+    if let Some(p) = find_outside_path(raw, &root) {
+        return CommandGuard::Confirm(format!("lệnh chạm tới đường dẫn ngoài thư mục dự án: {p}"));
+    }
+    CommandGuard::Safe
 }
 
 fn chats_file() -> PathBuf {
@@ -1237,11 +1847,12 @@ fn tools(_root: &Path) -> Value {
             "type": "function",
             "function": {
                 "name": "spawn_subagent",
-                "description": "Start a subagent with a fresh context to do one focused task (research, read many files, small edits) and return its short report. Use it to split big work into smaller parts.",
+                "description": "Start a subagent with a fresh context to do one focused task and return its short report. Use it to split big work into smaller parts; several spawn_subagent calls in one turn run in parallel (max 4 per chat). Roles: general (all tools), researcher (web research only, no shell/edit), tester (read + run checks/commands, no edit), reader (read project files only).",
                 "parameters": {
                     "type": "object",
                     "properties": {
-                        "task": {"type": "string", "description": "Clear, complete task for the subagent, including what to report back."}
+                        "task": {"type": "string", "description": "Clear, complete task for the subagent, including what to report back."},
+                        "role": {"type": "string", "enum": ["general", "researcher", "tester", "reader"], "description": "Subagent role. Default general."}
                     },
                     "required": ["task"]
                 }
@@ -1756,7 +2367,7 @@ fn project_instructions(root: &Path) -> Option<(String, String)> {
 fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
     let mut p = format!(
-        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check or test a web page you built or a site: for a quick one-shot check use browser_preview (screenshot + rendered text); for interactive checks use the controlled Chrome tools: browser_navigate, then browser_click / browser_type / browser_scroll one action per turn, and call browser_screenshot after each change (the screenshot is sent to you as an image so you can see the page). Use browser_open when the user should see the page in their own browser. Call browser_close when finished with the controlled browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id. If a background program waits for input (prompt, REPL), send a line with send_background_input(id, input).\n- When requirements are unclear or you need the user to choose, call ask_user with 2-6 short clear options instead of guessing. Do not ask trivial questions.\n- For multi-step work, call update_plan early with a short task list and keep it updated with update_plan as steps start or finish (pending, in_progress, done).\n- To find something in earlier chats, use search_chats with keywords; call read_chat with a chat id when you need more.\n- To make a picture, use create_image with a detailed English prompt and a .jpg path. It uses a free image service (meoai.top has no image API); tell the user the image is AI-generated by that free service.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Use search_code to find text in the project and find_files to find files by name pattern before reading many files one by one.\n- Use move_path to rename or move a file and delete_path to delete a file. delete_path always asks the user; if the user refuses, do not try another way to delete it.\n- Attached PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files have their text extracted and included in the message; if extraction fails, tell the user what to do.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
+        "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check or test a web page you built or a site: for a quick one-shot check use browser_preview (screenshot + rendered text); for interactive checks use the controlled Chrome tools: browser_navigate, then browser_click / browser_type / browser_scroll one action per turn, and call browser_screenshot after each change (the screenshot is sent to you as an image so you can see the page). Use browser_open when the user should see the page in their own browser. Call browser_close when finished with the controlled browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task and a role: general (all tools), researcher (web research only), tester (read and run checks, no edits), reader (read files only). Calls in the same turn run in parallel.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id. If a background program waits for input (prompt, REPL), send a line with send_background_input(id, input).\n- When requirements are unclear or you need the user to choose, call ask_user with 2-6 short clear options instead of guessing. Do not ask trivial questions.\n- For multi-step work, call update_plan early with a short task list and keep it updated with update_plan as steps start or finish (pending, in_progress, done).\n- To find something in earlier chats, use search_chats with keywords; call read_chat with a chat id when you need more.\n- To make a picture, use create_image with a detailed English prompt and a .jpg path. It uses a free image service (meoai.top has no image API); tell the user the image is AI-generated by that free service.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Use search_code to find text in the project and find_files to find files by name pattern before reading many files one by one.\n- Use move_path to rename or move a file and delete_path to delete a file. delete_path always asks the user; if the user refuses, do not try another way to delete it.\n- Attached PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files have their text extracted and included in the message; if extraction fails, tell the user what to do.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
     );
@@ -1770,10 +2381,14 @@ fn system_prompt(root: &Path) -> String {
 // Ky nang (skill): tep .md trong .dyllo/skills va thu muc cau hinh/skills
 // ---------------------------------------------------------------------------
 
+#[derive(Clone)]
 struct Skill {
     name: String,
     description: String,
     body: String,
+    enabled: bool,
+    source: String,
+    path: PathBuf,
 }
 
 fn parse_skill_file(path: &Path, fallback_name: &str) -> Option<Skill> {
@@ -1781,6 +2396,7 @@ fn parse_skill_file(path: &Path, fallback_name: &str) -> Option<Skill> {
     let text = raw.replace("\r\n", "\n");
     let mut name = fallback_name.to_string();
     let mut description = String::new();
+    let mut enabled = true;
     let mut body = text.trim().to_string();
     if text.trim_start().starts_with("---") {
         let t = text.trim_start().trim_start_matches("---");
@@ -1794,6 +2410,8 @@ fn parse_skill_file(path: &Path, fallback_name: &str) -> Option<Skill> {
                     }
                 } else if let Some(v) = l.strip_prefix("description:") {
                     description = v.trim().trim_matches('"').to_string();
+                } else if let Some(v) = l.strip_prefix("enabled:") {
+                    enabled = !matches!(v.trim().trim_matches('"').to_lowercase().as_str(), "false" | "0" | "no" | "off");
                 }
             }
             body = t[end + 4..].trim().to_string();
@@ -1802,23 +2420,22 @@ fn parse_skill_file(path: &Path, fallback_name: &str) -> Option<Skill> {
     if description.is_empty() {
         description = body.lines().find(|l| !l.trim().is_empty()).unwrap_or("").chars().take(120).collect();
     }
-    Some(Skill { name, description, body })
+    Some(Skill { name, description, body, enabled, source: String::new(), path: path.to_path_buf() })
 }
 
-fn load_skills(root: &Path) -> Vec<Skill> {
-    let mut out: Vec<Skill> = Vec::new();
-    let dirs = [config_dir().join("skills"), root.join(".dyllo").join("skills")];
-    for dir in dirs {
-        let entries = match fs::read_dir(&dir) {
-            Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect::<Vec<_>>(),
-            Err(_) => continue,
-        };
-        let mut entries = entries;
-        entries.sort();
-        for p in entries {
-            if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")).unwrap_or(false) {
-                let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                if let Some(s) = parse_skill_file(&p, &stem) {
+fn load_skills_in_dir(dir: &Path, source: &str, out: &mut Vec<Skill>, include_disabled: bool) {
+    let entries = match fs::read_dir(dir) {
+        Ok(rd) => rd.filter_map(|e| e.ok().map(|e| e.path())).collect::<Vec<_>>(),
+        Err(_) => return,
+    };
+    let mut entries = entries;
+    entries.sort();
+    for p in entries {
+        if p.extension().and_then(|e| e.to_str()).map(|e| e.eq_ignore_ascii_case("md")).unwrap_or(false) {
+            let stem = p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+            if let Some(mut s) = parse_skill_file(&p, &stem) {
+                s.source = source.to_string();
+                if include_disabled || s.enabled {
                     if !out.iter().any(|x| x.name == s.name) {
                         out.push(s);
                     }
@@ -1826,13 +2443,52 @@ fn load_skills(root: &Path) -> Vec<Skill> {
             }
         }
     }
+}
+
+fn load_skills_all(root: &Path) -> Vec<Skill> {
+    let mut out: Vec<Skill> = Vec::new();
+    load_skills_in_dir(&config_dir().join("skills"), "global", &mut out, true);
+    load_skills_in_dir(&root.join(".dyllo").join("skills"), "project", &mut out, true);
     out
+}
+
+fn load_skills(root: &Path) -> Vec<Skill> {
+    load_skills_all(root).into_iter().filter(|s| s.enabled).collect()
+}
+
+fn skill_slug(name: &str) -> String {
+    let mut out = String::new();
+    let mut dash = false;
+    for ch in name.trim().chars() {
+        if ch.is_ascii_alphanumeric() {
+            out.push(ch.to_ascii_lowercase());
+            dash = false;
+        } else if !dash && !out.is_empty() {
+            out.push('-');
+            dash = true;
+        }
+    }
+    let out = out.trim_matches('-').to_string();
+    if out.is_empty() { "skill".to_string() } else { out }
+}
+
+fn render_skill_file(name: &str, description: &str, body: &str, enabled: bool) -> String {
+    let mut head = format!("---\nname: {}\n", name.trim());
+    let desc = description.trim().replace('\n', " ");
+    if !desc.is_empty() {
+        head.push_str(&format!("description: {desc}\n"));
+    }
+    if !enabled {
+        head.push_str("enabled: false\n");
+    }
+    head.push_str("---\n\n");
+    format!("{head}{}\n", body.trim())
 }
 
 fn skills_prompt(root: &Path) -> String {
     let skills = load_skills(root);
     if skills.is_empty() {
-        return "Chưa có kỹ năng nào. Bạn có thể tạo kỹ năng mới cho dự án bằng cách ghi tệp .dyllo/skills/<ten>.md, bắt đầu bằng phần đầu:\n---\nname: ten\ndescription: khi nào dùng\n---\nNội dung hướng dẫn.".to_string();
+        return "Chưa có kỹ năng nào đang bật. Người dùng có thể thêm kỹ năng trong Cài đặt > Kỹ năng, hoặc tạo tệp .dyllo/skills/<ten>.md với phần đầu:\n---\nname: ten\ndescription: khi nào dùng\n---\nNội dung hướng dẫn.".to_string();
     }
     let mut out = String::from("Có các kỹ năng sau. Khi việc khớp mô tả, hãy gọi use_skill(name) để đọc hướng dẫn đầy đủ trước khi làm:\n");
     for s in skills {
@@ -2060,14 +2716,28 @@ fn kill_tree(pid: u32) {
 fn kill_tree(_pid: u32) {}
 
 // Hoi nguoi dung truoc khi chay lenh shell. Tra ve true neu duoc dong y.
-fn confirm_command(app: Option<&AppHandle>, state: &AppState, command: &str) -> bool {
+// Moi lan chay co hang doi rieng; prompt trong cung mot luot chay lan luot tung cai.
+fn confirm_command(app: Option<&AppHandle>, state: &AppState, command: &str, reason: Option<&str>) -> bool {
+    let _ = state;
+    let Some(ctx) = current_run() else {
+        return false;
+    };
+    let _lock = ctx.prompt_lock.lock().unwrap();
+    if run_stopped(&ctx) {
+        return false;
+    }
+    let id = ctx.next_prompt_id();
     let (tx, rx) = mpsc::channel::<bool>();
-    *state.inner.confirm_tx.lock().unwrap() = Some(tx);
-    emit(app, json!({"type": "confirm_request", "command": command}));
+    *ctx.confirm.lock().unwrap() = Some(PendingPrompt { id, tx });
+    let mut payload = json!({"type": "confirm_request", "command": command, "request_id": id});
+    if let Some(r) = reason {
+        payload["reason"] = json!(r);
+    }
+    emit(app, payload);
     let mut decision: Option<bool> = None;
     let deadline = Instant::now() + Duration::from_secs(600);
     while Instant::now() < deadline {
-        if state.inner.stop.load(Ordering::SeqCst) {
+        if run_stopped(&ctx) {
             break;
         }
         match rx.recv_timeout(Duration::from_millis(120)) {
@@ -2079,19 +2749,33 @@ fn confirm_command(app: Option<&AppHandle>, state: &AppState, command: &str) -> 
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    *state.inner.confirm_tx.lock().unwrap() = None;
+    {
+        let mut slot = ctx.confirm.lock().unwrap();
+        if slot.as_ref().map(|p| p.id == id).unwrap_or(false) {
+            *slot = None;
+        }
+    }
     decision == Some(true)
 }
 
 // Hoi nguoi dung chon mot dap an (co the nhap cau tra loi khac). Tra ve None neu bo qua.
 fn ask_user(app: Option<&AppHandle>, state: &AppState, question: &str, options: &[String]) -> Option<String> {
+    let _ = state;
+    let Some(ctx) = current_run() else {
+        return None;
+    };
+    let _lock = ctx.prompt_lock.lock().unwrap();
+    if run_stopped(&ctx) {
+        return None;
+    }
+    let id = ctx.next_prompt_id();
     let (tx, rx) = mpsc::channel::<String>();
-    *state.inner.ask_tx.lock().unwrap() = Some(tx);
-    emit(app, json!({"type": "ask_request", "question": question, "options": options}));
+    *ctx.ask.lock().unwrap() = Some(PendingPrompt { id, tx });
+    emit(app, json!({"type": "ask_request", "question": question, "options": options, "request_id": id}));
     let mut answer: Option<String> = None;
     let deadline = Instant::now() + Duration::from_secs(900);
     while Instant::now() < deadline {
-        if state.inner.stop.load(Ordering::SeqCst) {
+        if run_stopped(&ctx) {
             break;
         }
         match rx.recv_timeout(Duration::from_millis(120)) {
@@ -2103,8 +2787,64 @@ fn ask_user(app: Option<&AppHandle>, state: &AppState, question: &str, options: 
             Err(mpsc::RecvTimeoutError::Disconnected) => break,
         }
     }
-    *state.inner.ask_tx.lock().unwrap() = None;
+    {
+        let mut slot = ctx.ask.lock().unwrap();
+        if slot.as_ref().map(|p| p.id == id).unwrap_or(false) {
+            *slot = None;
+        }
+    }
     answer.map(|s| s.trim().to_string()).filter(|s| !s.is_empty())
+}
+
+fn find_run_for_answer(state: &AppState, chat_id: Option<&str>, want_confirm: bool) -> Option<RunCtx> {
+    if let Some(cid) = chat_id.map(|c| c.trim()).filter(|c| !c.is_empty()) {
+        return state.get_run(cid);
+    }
+    let runs: Vec<RunCtx> = state.inner.runs.lock().unwrap().values().cloned().collect();
+    for r in runs.iter() {
+        let waiting = if want_confirm {
+            r.confirm.lock().unwrap().is_some()
+        } else {
+            r.ask.lock().unwrap().is_some()
+        };
+        if waiting {
+            return Some(r.clone());
+        }
+    }
+    if runs.len() == 1 {
+        return Some(runs[0].clone());
+    }
+    None
+}
+
+pub(crate) fn answer_confirm_for(state: &AppState, chat_id: Option<&str>, request_id: Option<u64>, ok: bool) {
+    if let Some(ctx) = find_run_for_answer(state, chat_id, true) {
+        let sender = {
+            let mut slot = ctx.confirm.lock().unwrap();
+            match slot.as_ref() {
+                Some(p) if request_id.map(|id| id == p.id).unwrap_or(true) => slot.take().map(|p| p.tx),
+                _ => None,
+            }
+        };
+        if let Some(tx) = sender {
+            let _ = tx.send(ok);
+        }
+    }
+}
+
+pub(crate) fn answer_question_for(state: &AppState, chat_id: Option<&str>, request_id: Option<u64>, answer: String) {
+    if let Some(ctx) = find_run_for_answer(state, chat_id, false) {
+        let sender = {
+            let mut slot = ctx.ask.lock().unwrap();
+            match slot.as_ref() {
+                Some(p) if request_id.map(|id| id == p.id).unwrap_or(true) => slot.take().map(|p| p.tx),
+                _ => None,
+            }
+        };
+        if let Some(tx) = sender {
+            let _ = tx.send(answer);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -2156,8 +2896,21 @@ fn bg_start(app: Option<&AppHandle>, state: &AppState, root: &Path, command: &st
     if command.is_empty() {
         return "LỖI: thiếu command".into();
     }
-    if !auto_approve && !confirm_command(app, state, command) {
-        return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".into();
+    let pre = current_run().map(|c| c.take_command_approval(command)).unwrap_or(false);
+    match command_guard(root, command) {
+        CommandGuard::Block(reason) => {
+            return format!("LỖI: lệnh bị chặn vì nguy hiểm ({reason}). Hãy tìm cách khác an toàn hơn và nói rõ với người dùng.");
+        }
+        CommandGuard::Confirm(reason) => {
+            if !pre && !confirm_command(app, state, command, Some(&reason)) {
+                return format!("Người dùng đã từ chối chạy lệnh này (lý do: {reason}). Hãy hỏi họ cách khác.");
+            }
+        }
+        CommandGuard::Safe => {
+            if !auto_approve && !pre && !confirm_command(app, state, command, None) {
+                return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".into();
+            }
+        }
     }
     let n = BG_SEQ.fetch_add(1, Ordering::SeqCst) + 1;
     let id = format!("bg{n}");
@@ -2366,8 +3119,21 @@ fn run_command(app: Option<&AppHandle>, state: &AppState, root: &Path, command: 
         return "LỖI: thiếu command".into();
     }
     let timeout_secs = timeout_secs.clamp(1, 600);
-    if !auto_approve && !confirm_command(app, state, command) {
-        return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".into();
+    let pre = current_run().map(|c| c.take_command_approval(command)).unwrap_or(false);
+    match command_guard(root, command) {
+        CommandGuard::Block(reason) => {
+            return format!("LỖI: lệnh bị chặn vì nguy hiểm ({reason}). Hãy tìm cách khác an toàn hơn và nói rõ với người dùng.");
+        }
+        CommandGuard::Confirm(reason) => {
+            if !pre && !confirm_command(app, state, command, Some(&reason)) {
+                return format!("Người dùng đã từ chối chạy lệnh này (lý do: {reason}). Hãy hỏi họ cách khác.");
+            }
+        }
+        CommandGuard::Safe => {
+            if !auto_approve && !pre && !confirm_command(app, state, command, None) {
+                return "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".into();
+            }
+        }
     }
     let mut cmd = shell_command(command);
     cmd.current_dir(root).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
@@ -2380,7 +3146,14 @@ fn run_command(app: Option<&AppHandle>, state: &AppState, root: &Path, command: 
         Err(e) => return format!("LỖI: {e}"),
     };
     let pid = child.id();
-    *state.inner.child_pid.lock().unwrap() = Some(pid);
+    let run_ctx = current_run();
+    let sub_ctx = current_sub();
+    if let Some(c) = &run_ctx {
+        *c.child_pid.lock().unwrap() = Some(pid);
+    }
+    if let Some(s) = &sub_ctx {
+        *s.pid.lock().unwrap() = Some(pid);
+    }
     let out_pipe = child.stdout.take();
     let err_pipe = child.stderr.take();
     let out_t = thread::spawn(move || {
@@ -2410,7 +3183,7 @@ fn run_command(app: Option<&AppHandle>, state: &AppState, root: &Path, command: 
             Ok(None) => {}
             Err(_) => break,
         }
-        if state.inner.stop.load(Ordering::SeqCst) {
+        if run_ctx.as_ref().map(run_stopped).unwrap_or(false) {
             stopped = true;
             kill_tree(pid);
             let _ = child.wait();
@@ -2424,7 +3197,18 @@ fn run_command(app: Option<&AppHandle>, state: &AppState, root: &Path, command: 
         }
         thread::sleep(Duration::from_millis(60));
     }
-    *state.inner.child_pid.lock().unwrap() = None;
+    if let Some(c) = &run_ctx {
+        let mut slot = c.child_pid.lock().unwrap();
+        if *slot == Some(pid) {
+            *slot = None;
+        }
+    }
+    if let Some(s) = &sub_ctx {
+        let mut slot = s.pid.lock().unwrap();
+        if *slot == Some(pid) {
+            *slot = None;
+        }
+    }
     if stopped || timed_out {
         // Cho luong doc output ket thuc sau khi tien trinh bi giet.
         thread::sleep(Duration::from_millis(80));
@@ -2636,7 +3420,7 @@ fn detect_checks(root: &Path, changed: &[FileChange]) -> Vec<String> {
 }
 
 fn tool_run_checks(app: Option<&AppHandle>, state: &AppState, root: &Path, auto_approve: bool) -> String {
-    let changed = state.inner.changes.lock().unwrap().clone();
+    let changed = current_run().map(|c| c.changes.lock().unwrap().clone()).unwrap_or_default();
     let cmds = detect_checks(root, &changed);
     if cmds.is_empty() {
         return "KHÔNG TÌM THẤY LỆNH KIỂM TRA PHÙ HỢP: thư mục này không có Cargo.toml, package.json, go.mod, pytest/pyproject.toml, tsconfig.json hay tệp .csproj/.sln. Hãy tự chạy lệnh kiểm tra phù hợp (chạy thử chương trình, test, ...) hoặc nói rõ là chưa kiểm tra được.".to_string();
@@ -2818,6 +3602,80 @@ struct Rule {
     message: String,
     run: String,
     timeout_secs: u64,
+    enabled: bool,
+    source: String,
+}
+
+fn parse_rule_item(item: &Value, index: usize) -> Option<Rule> {
+    let s = |k: &str| item.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let mut name = s("name");
+    if name.is_empty() {
+        name = format!("luật #{}", index + 1);
+    }
+    let w = s("when").to_lowercase();
+    let when = if w == "after" { "after" } else if w == "both" { "both" } else { "before" }.to_string();
+    let mut tools: Vec<String> = Vec::new();
+    match item.get("tool") {
+        Some(Value::String(t)) => {
+            for p in t.split(',') {
+                let p = p.trim();
+                if !p.is_empty() {
+                    tools.push(p.to_string());
+                }
+            }
+        }
+        Some(Value::Array(a)) => {
+            for x in a {
+                if let Some(t) = x.as_str() {
+                    let t = t.trim();
+                    if !t.is_empty() {
+                        tools.push(t.to_string());
+                    }
+                }
+            }
+        }
+        _ => {}
+    }
+    if tools.is_empty() {
+        tools.push("*".to_string());
+    }
+    let run = s("run");
+    let message = s("message");
+    let mut action = s("action").to_lowercase();
+    if action.is_empty() {
+        action = if !run.is_empty() { "run".to_string() } else { "note".to_string() };
+    }
+    if action != "block" && action != "run" && action != "note" {
+        return None;
+    }
+    if action == "run" && run.is_empty() {
+        return None;
+    }
+    let enabled = match item.get("enabled") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => !matches!(s.trim().to_lowercase().as_str(), "false" | "0" | "no" | "off"),
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(1) != 0,
+        _ => true,
+    };
+    let disabled = match item.get("disabled") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(s)) => matches!(s.trim().to_lowercase().as_str(), "true" | "1" | "yes" | "on"),
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(0) != 0,
+        _ => false,
+    };
+    let timeout_secs = item.get("timeout_seconds").and_then(|x| x.as_u64()).unwrap_or(60).clamp(1, 300);
+    Some(Rule {
+        name,
+        when,
+        tools,
+        match_text: s("match"),
+        action,
+        message,
+        run,
+        timeout_secs,
+        enabled: enabled && !disabled,
+        source: String::new(),
+    })
 }
 
 fn parse_rules_file(path: &Path) -> Result<Vec<Rule>, String> {
@@ -2835,72 +3693,38 @@ fn parse_rules_file(path: &Path) -> Result<Vec<Rule>, String> {
         return Err(format!("{}: thiếu mảng \"rules\"", path.display()));
     };
     let mut out: Vec<Rule> = Vec::new();
-    for item in arr {
-        let s = |k: &str| item.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
-        let mut name = s("name");
-        if name.is_empty() {
-            name = format!("luật #{}", out.len() + 1);
+    for (i, item) in arr.iter().enumerate() {
+        if let Some(mut r) = parse_rule_item(item, i) {
+            r.source = path.display().to_string();
+            out.push(r);
         }
-        let w = s("when").to_lowercase();
-        let when = if w == "after" { "after" } else if w == "both" { "both" } else { "before" }.to_string();
-        let mut tools: Vec<String> = Vec::new();
-        match item.get("tool") {
-            Some(Value::String(t)) => {
-                for p in t.split(',') {
-                    let p = p.trim();
-                    if !p.is_empty() {
-                        tools.push(p.to_string());
-                    }
-                }
-            }
-            Some(Value::Array(a)) => {
-                for x in a {
-                    if let Some(t) = x.as_str() {
-                        let t = t.trim();
-                        if !t.is_empty() {
-                            tools.push(t.to_string());
-                        }
-                    }
-                }
-            }
-            _ => {}
-        }
-        if tools.is_empty() {
-            tools.push("*".to_string());
-        }
-        let run = s("run");
-        let message = s("message");
-        let mut action = s("action").to_lowercase();
-        if action.is_empty() {
-            action = if !run.is_empty() { "run".to_string() } else { "note".to_string() };
-        }
-        if action != "block" && action != "run" && action != "note" {
-            continue;
-        }
-        if action == "run" && run.is_empty() {
-            continue;
-        }
-        if action == "block" && message.is_empty() && run.is_empty() {
-            // Van cho phep block voi thong bao mac dinh.
-        }
-        let timeout_secs = item.get("timeout_seconds").and_then(|x| x.as_u64()).unwrap_or(60).clamp(1, 300);
-        out.push(Rule { name, when, tools, match_text: s("match"), action, message, run, timeout_secs });
     }
     Ok(out)
 }
 
-// Doc luat tu thu muc cau hinh va tu du an (.dyllo/rules.json).
-fn load_rules(root: &Path) -> (Vec<Rule>, Vec<String>) {
+fn load_all_rules(root: &Path) -> (Vec<Rule>, Vec<String>) {
     let files = [config_dir().join("rules.json"), root.join(".dyllo").join("rules.json")];
     let mut rules: Vec<Rule> = Vec::new();
     let mut errs: Vec<String> = Vec::new();
-    for f in files {
-        match parse_rules_file(&f) {
-            Ok(r) => rules.extend(r),
+    for (idx, f) in files.iter().enumerate() {
+        match parse_rules_file(f) {
+            Ok(r) => {
+                let src = if idx == 0 { "global" } else { "project" };
+                for mut rule in r {
+                    rule.source = src.to_string();
+                    rules.push(rule);
+                }
+            }
             Err(e) => errs.push(e),
         }
     }
     (rules, errs)
+}
+
+// Doc luat dang bat tu thu muc cau hinh va tu du an (.dyllo/rules.json).
+fn load_rules(root: &Path) -> (Vec<Rule>, Vec<String>) {
+    let (all, errs) = load_all_rules(root);
+    (all.into_iter().filter(|r| r.enabled).collect(), errs)
 }
 
 fn rule_matches(rule: &Rule, tool: &str, args: &Value) -> bool {
@@ -2917,11 +3741,22 @@ fn rule_phase(when: &str, phase: &str) -> bool {
     when == "both" || when == phase
 }
 
-// Chay lenh cua luat (khong hoi nguoi dung: luat do nguoi dung tu dat trong tep cau hinh).
-fn run_rule_command(root: &Path, command: &str, timeout_secs: u64) -> (i32, String) {
+// Chay lenh cua luat. Lenh nguy hiem bi chan; lenh rui ro / ra ngoai du an phai hoi nguoi dung.
+fn run_rule_command(app: Option<&AppHandle>, state: &AppState, root: &Path, command: &str, timeout_secs: u64) -> (i32, String) {
     let command = command.trim();
     if command.is_empty() {
         return (1, "LỖI: thiếu lệnh run".to_string());
+    }
+    match command_guard(root, command) {
+        CommandGuard::Block(reason) => {
+            return (1, format!("LỖI: lệnh của luật bị chặn vì nguy hiểm ({reason})."));
+        }
+        CommandGuard::Confirm(reason) => {
+            if !confirm_command(app, state, command, Some(&reason)) {
+                return (1, format!("LỖI: người dùng đã từ chối chạy lệnh của luật (lý do: {reason})."));
+            }
+        }
+        CommandGuard::Safe => {}
     }
     let mut cmd = shell_command(command);
     cmd.current_dir(root).stdout(Stdio::piped()).stderr(Stdio::piped()).stdin(Stdio::null());
@@ -3005,7 +3840,7 @@ fn tool_list_chats(state: &AppState) -> String {
     if chats.is_empty() {
         return "Chưa có cuộc trò chuyện nào được lưu.".to_string();
     }
-    let cur = RUN_CHAT.get_or_init(|| Mutex::new(String::new())).lock().unwrap().clone();
+    let cur = current_run().map(|c| c.chat_id).unwrap_or_default();
     let mut out = format!("Có {} cuộc trò chuyện đã lưu:\n", chats.len());
     for (i, c) in chats.iter().take(40).enumerate() {
         let id = c.get("id").and_then(|v| v.as_str()).unwrap_or("");
@@ -3731,11 +4566,13 @@ fn capture_file_before(full: &Path) -> (bool, Option<Vec<u8>>) {
 }
 
 fn record_undo_after(state: &AppState, root: &Path, full: &Path, existed: bool, before: Option<Vec<u8>>) {
+    let _ = state;
     let rel = match full.strip_prefix(root) {
         Ok(r) => r.to_string_lossy().replace('\\', "/"),
         Err(_) => return,
     };
-    let mut guard = state.inner.undo.lock().unwrap();
+    let Some(ctx) = current_run() else { return };
+    let mut guard = ctx.undo.lock().unwrap();
     let Some(run) = guard.as_mut() else { return };
     let after_bytes = fs::read(full).ok();
     let after_exists = full.is_file() && after_bytes.is_some();
@@ -3877,7 +4714,7 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         "move_path" => tool_move_path(root, &s("path"), &s("new_path")),
         "delete_path" => {
             if !auto_approve
-                && !confirm_command(app, state, &format!("Xoá vĩnh viễn tệp: {}", s("path")))
+                && !confirm_command(app, state, &format!("Xoá vĩnh viễn tệp: {}", s("path")), None)
             {
                 "Người dùng đã từ chối xoá tệp này.".to_string()
             } else {
@@ -3888,7 +4725,10 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         "run_checks" => tool_run_checks(app, state, root, auto_approve),
         "list_chats" => tool_list_chats(state),
         "read_chat" => tool_read_chat(state, &s("id"), args.get("limit").and_then(|v| v.as_i64()).unwrap_or(30)),
-        "review_changes" => tool_review_changes(root, &state.inner.changes.lock().unwrap().clone()),
+        "review_changes" => {
+            let changes = current_run().map(|c| c.changes.lock().unwrap().clone()).unwrap_or_default();
+            tool_review_changes(root, &changes)
+        }
         "run_command" => {
             let t = args.get("timeout_seconds").and_then(|v| v.as_i64()).unwrap_or(60);
             run_command(app, state, root, &s("command"), t.max(1) as u64, auto_approve)
@@ -3997,110 +4837,208 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         "browser_screenshot" => net::browser_screenshot(),
         "browser_close" => net::browser_close(),
         "use_skill" => tool_use_skill(root, &s("name")),
-        "spawn_subagent" => run_subagent(app, state, &load_config(), root, &s("task"), auto_approve),
+        "spawn_subagent" => run_subagent(app, state, &load_config(), root, &s("task"), &s("role"), auto_approve),
         _ if mcp::is_mcp_tool(name) => mcp::call_tool(name, args),
         _ => format!("LỖI: không có công cụ tên {name}"),
     }
 }
 
 // Agent con: chay mot vong lap rieng, tra ve bao cao ngan cho agent chinh.
-fn run_subagent(app: Option<&AppHandle>, state: &AppState, cfg: &Config, root: &Path, task: &str, auto_approve: bool) -> String {
-    let task = task.trim();
-    if task.is_empty() {
-        return "LỖI: thiếu task".into();
+// Vai tro: general (lam moi viec), researcher (chi doc web), tester (chi doc + chay kiem tra), reader (chi doc tep).
+fn normalize_subagent_role(role: &str) -> &'static str {
+    match role.trim().to_lowercase().as_str() {
+        "researcher" | "research" => "researcher",
+        "tester" | "test" => "tester",
+        "reader" | "read" => "reader",
+        _ => "general",
     }
-    let mut sub_tools = tools(root);
-    if let Some(arr) = sub_tools.as_array_mut() {
-        arr.retain(|t| {
+}
+
+fn filter_subagent_tools(role: &str, all: Value) -> Value {
+    const RESEARCHER: &[&str] = &[
+        "list_dir", "read_file", "search_code", "find_files", "web_search", "fetch_url",
+        "browser_preview", "browser_open", "browser_navigate", "browser_click", "browser_type",
+        "browser_scroll", "browser_screenshot", "browser_close", "list_chats", "read_chat",
+        "search_chats", "use_skill",
+    ];
+    const TESTER: &[&str] = &[
+        "list_dir", "read_file", "search_code", "find_files", "run_command",
+        "start_background_command", "read_background_output", "list_background_commands",
+        "stop_background_command", "send_background_input", "run_checks", "review_changes",
+        "browser_preview", "browser_open", "browser_navigate", "browser_click", "browser_type",
+        "browser_scroll", "browser_screenshot", "browser_close", "list_chats", "read_chat",
+        "search_chats", "use_skill",
+    ];
+    const READER: &[&str] = &[
+        "list_dir", "read_file", "search_code", "find_files", "list_chats", "read_chat",
+        "search_chats", "use_skill",
+    ];
+    let allow: Option<&[&str]> = match role {
+        "researcher" => Some(RESEARCHER),
+        "tester" => Some(TESTER),
+        "reader" => Some(READER),
+        _ => None,
+    };
+    let mut arr = all;
+    if let Some(items) = arr.as_array_mut() {
+        items.retain(|t| {
             let n = t
                 .get("function")
                 .and_then(|f| f.get("name"))
                 .and_then(|n| n.as_str())
                 .unwrap_or("");
-            n != "spawn_subagent" && n != "ask_user" && n != "update_plan"
+            if n == "spawn_subagent" || n == "ask_user" || n == "update_plan" {
+                return false;
+            }
+            match allow {
+                Some(list) => list.contains(&n),
+                None => true,
+            }
         });
     }
-    let mut messages = vec![
-        json!({"role": "system", "content": format!("You are a Dyllo Agent subagent. You do ONE focused task and return a short report to the main agent. Working directory: {}\nUse tools when needed. Do not ask the user questions. Reply in the same language as the task.\nIf you edit code: after editing, call review_changes to check your diff, then call run_checks (or the project's build/test command) and fix any error, then check again. Report what you checked.\n\nSkills:\n{}", root.display(), skills_prompt(root))}),
-        json!({"role": "user", "content": task}),
-    ];
-    let mut report = String::new();
-    let mut sub_flattened = false;
-    for _ in 0..15 {
-        if state.inner.stop.load(Ordering::SeqCst) {
-            return "LỖI: người dùng đã dừng.".into();
-        }
-        let sub_res = match chat_completion(None, cfg, &messages, Some(sub_tools.clone())) {
-            Ok(r) => Ok(r),
-            Err(e) => {
-                if !sub_flattened && has_array_content(&messages) {
-                    flatten_images(&mut messages);
-                    sub_flattened = true;
-                    chat_completion(None, cfg, &messages, Some(sub_tools.clone()))
+    arr
+}
+
+fn subagent_system_prompt(role: &str, root: &Path) -> String {
+    let role_text = match role {
+        "researcher" => "You are a Dyllo Agent research subagent (role: researcher). You do ONE focused research task using web_search, fetch_url and the browser tools. You cannot edit files or run shell commands. Report findings with source links. Do not ask the user questions.",
+        "tester" => "You are a Dyllo Agent tester subagent (role: tester). You do ONE focused checking task: read files, run checks/commands and browser tools to verify behavior. You cannot edit project files. Report what you ran, the results and exact errors. Do not ask the user questions.",
+        "reader" => "You are a Dyllo Agent reader subagent (role: reader). You do ONE focused reading task: read files and report a short summary with file paths. You cannot edit files, use the web or run shell commands. Do not ask the user questions.",
+        _ => "You are a Dyllo Agent subagent (role: general). You do ONE focused task and return a short report to the main agent. Use tools when needed. Do not ask the user questions.\nIf you edit code: after editing, call review_changes to check your diff, then call run_checks (or the project's build/test command) and fix any error, then check again. Report what you checked.",
+    };
+    format!(
+        "{role_text}\nWorking directory: {}\nReply in the same language as the task.\n\nSkills:\n{}",
+        root.display(),
+        skills_prompt(root)
+    )
+}
+
+fn run_subagent(app: Option<&AppHandle>, state: &AppState, cfg: &Config, root: &Path, task: &str, role: &str, auto_approve: bool) -> String {
+    let task = task.trim();
+    if task.is_empty() {
+        return "LỖI: thiếu task".into();
+    }
+    let Some(parent) = current_run() else {
+        return "LỖI: không có phiên chạy hiện tại cho agent con.".into();
+    };
+    let role = normalize_subagent_role(role);
+    let chat_id = parent.chat_id.clone();
+    let (entry, handle) = match register_subagent(&chat_id, role, task) {
+        Ok(v) => v,
+        Err(e) => return e,
+    };
+    emit(
+        app,
+        json!({"type": "subagent_start", "id": entry.id, "role": role, "task": entry.task}),
+    );
+    let _scope = CtxScope::enter_full(parent.clone(), Some(handle.clone()));
+    let result = (|| -> String {
+        let sub_tools = filter_subagent_tools(role, tools(root));
+        let mut messages = vec![
+            json!({"role": "system", "content": subagent_system_prompt(role, root)}),
+            json!({"role": "user", "content": task}),
+        ];
+        let mut report = String::new();
+        let mut sub_flattened = false;
+        for step in 0..15 {
+            if run_stopped(&parent) {
+                return "LỖI: agent con đã bị dừng.".into();
+            }
+            emit(
+                app,
+                json!({"type": "subagent_update", "id": entry.id, "role": role, "status": "thinking", "note": format!("Bước {}", step + 1)}),
+            );
+            let sub_res = match chat_completion(None, cfg, &messages, Some(sub_tools.clone())) {
+                Ok(r) => Ok(r),
+                Err(e) => {
+                    if !sub_flattened && has_array_content(&messages) {
+                        flatten_images(&mut messages);
+                        sub_flattened = true;
+                        chat_completion(None, cfg, &messages, Some(sub_tools.clone()))
+                    } else {
+                        Err(e)
+                    }
+                }
+            };
+            let (resp, _model) = match sub_res {
+                Ok(r) => r,
+                Err(e) => return format!("LỖI subagent: {e}"),
+            };
+            let msg = resp
+                .get("choices")
+                .and_then(|c| c.get(0))
+                .and_then(|c| c.get("message"))
+                .cloned()
+                .unwrap_or_else(|| json!({}));
+            let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let calls = msg.get("tool_calls").and_then(|v| v.as_array()).cloned().unwrap_or_default();
+            if !content.trim().is_empty() {
+                report = content.trim().to_string();
+            }
+            if calls.is_empty() {
+                break;
+            }
+            let names: Vec<String> = calls
+                .iter()
+                .filter_map(|tc| tc.get("function").and_then(|f| f.get("name")).and_then(|n| n.as_str()).map(|s| s.to_string()))
+                .collect();
+            emit(
+                app,
+                json!({"type": "subagent_update", "id": entry.id, "role": role, "status": "working", "note": format!("Đang dùng: {}", names.join(", "))}),
+            );
+            messages.push(json!({"role": "assistant", "content": content, "tool_calls": calls}));
+            for (i, tc) in calls.iter().enumerate() {
+                if run_stopped(&parent) {
+                    return "LỖI: agent con đã bị dừng.".into();
+                }
+                let f = tc.get("function").cloned().unwrap_or_else(|| json!({}));
+                let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                let targs: Value = match f.get("arguments") {
+                    Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
+                    Some(v @ Value::Object(_)) => v.clone(),
+                    _ => json!({}),
+                };
+                let tc_id = tc
+                    .get("id")
+                    .and_then(|v| v.as_str())
+                    .filter(|s| !s.is_empty())
+                    .map(|s| s.to_string())
+                    .unwrap_or_else(|| format!("sub_{i}"));
+                let result = if (name == "run_command" || name == "start_background_command" || name == "run_checks") && !auto_approve {
+                    "LỖI: agent con không được chạy lệnh shell khi chưa bật Tự chạy lệnh.".to_string()
                 } else {
-                    Err(e)
+                    let allow = if name == "delete_path" { false } else { auto_approve };
+                    exec_tool_effect(app, state, root, &name, &targs, allow).0
+                };
+                let shot = if name == "browser_screenshot" {
+                    screenshot_path_from_result(&result).map(|s| s.to_string())
+                } else {
+                    None
+                };
+                messages.push(json!({"role": "tool", "tool_call_id": tc_id, "content": result}));
+                if let Some(sp) = shot {
+                    push_screenshot_message(&mut messages, &sp);
                 }
             }
-        };
-        let (resp, _model) = match sub_res {
-            Ok(r) => r,
-            Err(e) => return format!("LỖI subagent: {e}"),
-        };
-        let msg = resp
-            .get("choices")
-            .and_then(|c| c.get(0))
-            .and_then(|c| c.get("message"))
-            .cloned()
-            .unwrap_or_else(|| json!({}));
-        let content = msg.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
-        let calls = msg.get("tool_calls").and_then(|v| v.as_array()).cloned().unwrap_or_default();
-        if !content.trim().is_empty() {
-            report = content.trim().to_string();
         }
-        if calls.is_empty() {
-            break;
+        if report.is_empty() {
+            report = "Agent con không trả lời nội dung nào.".into();
         }
-        messages.push(json!({"role": "assistant", "content": content, "tool_calls": calls}));
-        for (i, tc) in calls.iter().enumerate() {
-            let f = tc.get("function").cloned().unwrap_or_else(|| json!({}));
-            let name = f.get("name").and_then(|v| v.as_str()).unwrap_or("").to_string();
-            let targs: Value = match f.get("arguments") {
-                Some(Value::String(s)) => serde_json::from_str(s).unwrap_or_else(|_| json!({})),
-                Some(v @ Value::Object(_)) => v.clone(),
-                _ => json!({}),
-            };
-            let tc_id = tc
-                .get("id")
-                .and_then(|v| v.as_str())
-                .filter(|s| !s.is_empty())
-                .map(|s| s.to_string())
-                .unwrap_or_else(|| format!("sub_{i}"));
-            let result = if (name == "run_command" || name == "start_background_command" || name == "run_checks") && !auto_approve {
-                "LỖI: agent con không được chạy lệnh shell khi chưa bật Tự chạy lệnh.".to_string()
-            } else {
-                let allow = if name == "delete_path" { false } else { auto_approve };
-                exec_tool_effect(app, state, root, &name, &targs, allow).0
-            };
-            let shot = if name == "browser_screenshot" {
-                screenshot_path_from_result(&result).map(|s| s.to_string())
-            } else {
-                None
-            };
-            messages.push(json!({"role": "tool", "tool_call_id": tc_id, "content": result}));
-            if let Some(sp) = shot {
-                push_screenshot_message(&mut messages, &sp);
-            }
+        let chars: Vec<char> = report.chars().collect();
+        if chars.len() > 8000 {
+            format!("{}... (đã cắt bớt)", chars[..8000].iter().collect::<String>())
+        } else {
+            report
         }
-    }
-    if report.is_empty() {
-        report = "Agent con không trả lời nội dung nào.".into();
-    }
-    let chars: Vec<char> = report.chars().collect();
-    if chars.len() > 8000 {
-        format!("{}... (đã cắt bớt)", chars[..8000].iter().collect::<String>())
-    } else {
-        report
-    }
+    })();
+    subagents().lock().unwrap().remove(&entry.id);
+    let ok = !result.starts_with("LỖI");
+    let short: String = result.chars().take(1200).collect();
+    emit(
+        app,
+        json!({"type": "subagent_end", "id": entry.id, "role": role, "ok": ok, "report": short}),
+    );
+    result
 }
 
 // So dong them / bot (LCS don gian, gioi han kich thuoc).
@@ -4156,7 +5094,7 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
                 return (msg, false);
             }
             "run" => {
-                let (code, out) = run_rule_command(root, &r.run, r.timeout_secs);
+                let (code, out) = run_rule_command(app, state, root, &r.run, r.timeout_secs);
                 if code != 0 {
                     let mut msg = format!(
                         "LỖI: bị chặn bởi luật \"{}\" (kiểm tra trước thao tác thất bại, exit code {}).",
@@ -4255,7 +5193,8 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
                     .strip_prefix(root)
                     .map(|r| r.to_string_lossy().replace('\\', "/"))
                     .unwrap_or_else(|_| path.clone());
-                let mut changes = state.inner.changes.lock().unwrap();
+                let Some(ctx_c) = current_run() else { return (result, ok) };
+                let mut changes = ctx_c.changes.lock().unwrap();
                 if !changes.iter().any(|c| c.path == rel) {
                     changes.push(FileChange { path: rel, before: path_before.clone() });
                 }
@@ -4280,7 +5219,7 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
     for r in rules.iter().filter(|r| rule_phase(&r.when, "after") && rule_matches(r, name, targs)) {
         match r.action.as_str() {
             "run" => {
-                let (code, out) = run_rule_command(root, &r.run, r.timeout_secs);
+                let (code, out) = run_rule_command(app, state, root, &r.run, r.timeout_secs);
                 let head = format!("[luật \"{}\" sau {} | exit code {}]", r.name, name, code);
                 if out.trim().is_empty() {
                     tail.push(head);
@@ -4362,14 +5301,14 @@ fn push_screenshot_message(messages: &mut Vec<Value>, path: &str) {
     messages.push(json!({"role": "user", "content": content}));
 }
 
-fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool) {
-    state.inner.stop.store(false, Ordering::SeqCst);
-    state.inner.running.store(true, Ordering::SeqCst);
-
-    state.inner.changes.lock().unwrap().clear();
+fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool, ctx: RunCtx) {
+    let _scope = CtxScope::enter(ctx.clone());
+    let _cleanup = RunCleanup { inner: state.inner.clone(), chat_id: ctx.chat_id.clone() };
+    ctx.stop.store(false, Ordering::SeqCst);
+    ctx.changes.lock().unwrap().clear();
     prune_undo_backups(80);
     let undo_id = format!("{}-{}", now_millis(), UNDO_SEQ.fetch_add(1, Ordering::SeqCst));
-    *state.inner.undo.lock().unwrap() = Some(RunUndo {
+    *ctx.undo.lock().unwrap() = Some(RunUndo {
         id: undo_id,
         root: root.clone(),
         entries: Vec::new(),
@@ -4431,7 +5370,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
     let mut verify_nudges: u32 = 0;
     const MAX_VERIFY_NUDGES: u32 = 3;
     'outer: for step in 0..MAX_STEPS {
-        if state.inner.stop.load(Ordering::SeqCst) {
+        if ctx.stop.load(Ordering::SeqCst) {
             emit(app.as_ref(), json!({"type": "stopped"}));
             break 'outer;
         }
@@ -4526,7 +5465,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             }
             if need_nudge {
                 verify_nudges += 1;
-                let files: Vec<String> = state.inner.changes.lock().unwrap().iter().map(|c| c.path.clone()).collect();
+                let files: Vec<String> = ctx.changes.lock().unwrap().iter().map(|c| c.path.clone()).collect();
                 let mut nmsg = format!(
                     "[Tự kiểm tra của Dyllo] Bạn vừa sửa: {}.",
                     if files.is_empty() { "(chưa rõ tệp)".to_string() } else { files.join(", ") }
@@ -4588,17 +5527,18 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             emit(app.as_ref(), json!({"type": "tool_start", "id": tc_id, "name": name, "args": targs}));
             prepared.push(PreparedCall { tc_id, name, targs, parse_err, pre_ok: false });
         }
-        // Hoi nguoi dung truoc cho lenh shell (khi chua bat Tu chay lenh) va luon hoi truoc khi xoa tep.
+        // Hoi nguoi dung: luon hoi khi xoa tep; lenh nguy hiem bi chan; lenh rui ro hoac ra ngoai du an luon hoi
+        // (ke ca khi bat Tu chay lenh); lenh thuong hoi khi chua bat Tu chay lenh.
         for p in prepared.iter_mut() {
             if p.parse_err.is_some() {
                 continue;
             }
             let is_delete = p.name == "delete_path";
             let is_shell = p.name == "run_command" || p.name == "start_background_command";
-            if !is_delete && !(is_shell && !auto_approve) {
+            if !is_delete && !is_shell {
                 continue;
             }
-            if state.inner.stop.load(Ordering::SeqCst) {
+            if ctx.stop.load(Ordering::SeqCst) {
                 break;
             }
             let prompt = if is_delete {
@@ -4609,18 +5549,41 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             } else {
                 p.targs.get("command").and_then(|v| v.as_str()).unwrap_or("").to_string()
             };
-            if confirm_command(app.as_ref(), &state, &prompt) {
+            let mut reason: Option<String> = None;
+            if is_shell {
+                match command_guard(&root, &prompt) {
+                    CommandGuard::Block(r) => {
+                        p.parse_err = Some(format!(
+                            "LỖI: lệnh bị chặn vì nguy hiểm ({r}). Hãy tìm cách khác an toàn hơn và nói rõ với người dùng."
+                        ));
+                        continue;
+                    }
+                    CommandGuard::Confirm(r) => reason = Some(r),
+                    CommandGuard::Safe => {
+                        if auto_approve {
+                            continue;
+                        }
+                    }
+                }
+            }
+            if confirm_command(app.as_ref(), &state, &prompt, reason.as_deref()) {
                 p.pre_ok = true;
+                if is_shell {
+                    ctx.approve_command(&prompt);
+                }
             } else if is_delete {
                 p.parse_err = Some(
                     "Người dùng đã từ chối xoá tệp này. Không được xoá bằng cách khác; hãy hỏi người dùng."
                         .to_string(),
                 );
             } else {
-                p.parse_err = Some("Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".to_string());
+                p.parse_err = Some(match &reason {
+                    Some(r) => format!("Người dùng đã từ chối chạy lệnh này (lý do: {r}). Hãy hỏi họ cách khác."),
+                    None => "Người dùng đã từ chối chạy lệnh này. Hãy hỏi họ cách khác.".to_string(),
+                });
             }
         }
-        if state.inner.stop.load(Ordering::SeqCst) {
+        if ctx.stop.load(Ordering::SeqCst) {
             emit(app.as_ref(), json!({"type": "stopped"}));
             break 'outer;
         }
@@ -4652,12 +5615,15 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 let app_c = app.clone();
                 let state_c = state.clone();
                 let root_c = root.clone();
+                let ctx_c = ctx.clone();
+                let sub_c = current_sub();
                 let name = p.name.clone();
                 let targs = p.targs.clone();
                 let tc_id = p.tc_id.clone();
                 let parse_err = p.parse_err.clone();
                 let allow = auto_approve || p.pre_ok;
                 handles.push(thread::spawn(move || {
+                    let _scope = CtxScope::enter_full(ctx_c, sub_c);
                     let started = Instant::now();
                     let (result, ok) = match parse_err {
                         Some(err) => (err, false),
@@ -4754,20 +5720,20 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 check_failed = false;
             }
         }
-        if state.inner.stop.load(Ordering::SeqCst) {
+        if ctx.stop.load(Ordering::SeqCst) {
             emit(app.as_ref(), json!({"type": "stopped"}));
             break 'outer;
         }
     }
 
-    if !had_error && !state.inner.stop.load(Ordering::SeqCst) && !final_text.is_empty() {
+    if !had_error && !ctx.stop.load(Ordering::SeqCst) && !final_text.is_empty() {
         let items = generate_suggestions(&cfg, &text, &final_text);
         if !items.is_empty() {
             emit(app.as_ref(), json!({"type": "suggestions", "items": items}));
         }
     }
     let undo_ready = {
-        let guard = state.inner.undo.lock().unwrap();
+        let guard = ctx.undo.lock().unwrap();
         match guard.as_ref() {
             Some(run) if !run.entries.is_empty() => {
                 save_undo_manifest(run);
@@ -4783,7 +5749,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
         emit(app.as_ref(), json!({"type": "undo_ready", "id": id, "files": files}));
     }
     send_history(app.as_ref(), &messages);
-    state.inner.running.store(false, Ordering::SeqCst);
+    state.finish_run(&ctx.chat_id);
     emit(app.as_ref(), json!({"type": "done"}));
 }
 
@@ -4992,9 +5958,6 @@ fn read_image_file(state: State<'_, AppState>, path: String) -> Result<Value, St
 
 #[tauri::command]
 fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, history: Vec<Value>, attachments: Vec<Value>, auto_approve: bool, chat_id: Option<String>) -> Result<(), String> {
-    if state.inner.running.load(Ordering::SeqCst) {
-        return Err("Dyllo Agent đang bận. Đợi xong hoặc bấm dừng trước.".into());
-    }
     let cfg = load_config();
     if cfg.api_key.trim().is_empty() {
         return Err("Chưa có API Key. Mở Cài đặt để nhập API Key.".into());
@@ -5002,38 +5965,248 @@ fn send_message(app: AppHandle, state: State<'_, AppState>, text: String, histor
     if cfg.model.trim().is_empty() {
         return Err("Chưa chọn model. Mở Cài đặt để chọn model.".into());
     }
-    set_run_chat(chat_id.as_deref().unwrap_or(""));
+    let cid = chat_id
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .unwrap_or_else(|| "default".to_string());
+    let ctx = state.start_run(&cid)?;
     let root = current_root(&state);
     let st = state.inner().clone();
     thread::spawn(move || {
-        run_agent(Some(app), st, cfg, root, history, text, attachments, auto_approve);
+        run_agent(Some(app), st, cfg, root, history, text, attachments, auto_approve, ctx);
     });
     Ok(())
 }
 
 #[tauri::command]
-fn stop_agent(state: State<'_, AppState>) {
-    state.inner.stop.store(true, Ordering::SeqCst);
-    let pid = *state.inner.child_pid.lock().unwrap();
-    if let Some(p) = pid {
-        kill_tree(p);
+fn stop_agent(state: State<'_, AppState>, chat_id: Option<String>) {
+    match chat_id.map(|s| s.trim().to_string()).filter(|s| !s.is_empty()) {
+        Some(cid) => state.cancel_run(&cid),
+        None => {
+            for cid in state.running_chat_ids() {
+                state.cancel_run(&cid);
+            }
+        }
     }
 }
 
 #[tauri::command]
-fn answer_confirm(state: State<'_, AppState>, ok: bool) {
-    let sender = state.inner.confirm_tx.lock().unwrap().take();
-    if let Some(tx) = sender {
-        let _ = tx.send(ok);
-    }
+fn stop_subagent(state: State<'_, AppState>, id: String) -> bool {
+    let _ = state;
+    cancel_subagent(id.trim())
 }
 
 #[tauri::command]
-fn answer_question(state: State<'_, AppState>, answer: String) {
-    let sender = state.inner.ask_tx.lock().unwrap().take();
-    if let Some(tx) = sender {
-        let _ = tx.send(answer);
+fn get_running(state: State<'_, AppState>) -> Vec<String> {
+    state.running_chat_ids()
+}
+
+#[tauri::command]
+fn answer_confirm(state: State<'_, AppState>, ok: bool, chat_id: Option<String>, request_id: Option<u64>) {
+    answer_confirm_for(&state, chat_id.as_deref(), request_id, ok);
+}
+
+#[tauri::command]
+fn answer_question(state: State<'_, AppState>, answer: String, chat_id: Option<String>, request_id: Option<u64>) {
+    answer_question_for(&state, chat_id.as_deref(), request_id, answer);
+}
+
+#[tauri::command]
+fn notify_user(app: AppHandle, title: String, body: String) {
+    use tauri_plugin_notification::NotificationExt;
+    let _ = app.notification().builder().title(title).body(body).show();
+}
+
+// ---------------------------------------------------------------------------
+// Ky nang va luat: lenh cho giao dien Cai dat
+// ---------------------------------------------------------------------------
+
+fn skill_json(s: &Skill) -> Value {
+    json!({
+        "name": s.name,
+        "description": s.description,
+        "body": s.body,
+        "enabled": s.enabled,
+        "source": s.source,
+    })
+}
+
+#[tauri::command]
+fn list_skills(state: State<'_, AppState>) -> Vec<Value> {
+    let root = current_root(&state);
+    load_skills_all(&root).iter().map(skill_json).collect()
+}
+
+#[tauri::command]
+fn save_skill(
+    state: State<'_, AppState>,
+    name: String,
+    description: String,
+    body: String,
+    enabled: bool,
+    source: Option<String>,
+) -> Result<Value, String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Thiếu tên kỹ năng.".into());
     }
+    if body.trim().is_empty() {
+        return Err("Thiếu nội dung hướng dẫn của kỹ năng.".into());
+    }
+    let root = current_root(&state);
+    let is_project = source.as_deref().map(|s| s.trim().eq_ignore_ascii_case("project")).unwrap_or(false);
+    let dir = if is_project { root.join(".dyllo").join("skills") } else { config_dir().join("skills") };
+    fs::create_dir_all(&dir).map_err(|e| format!("Không tạo được thư mục kỹ năng: {e}"))?;
+    let mut existing: Vec<Skill> = Vec::new();
+    load_skills_in_dir(&dir, if is_project { "project" } else { "global" }, &mut existing, true);
+    let target = if let Some(found) = existing.iter().find(|s| s.name.eq_ignore_ascii_case(name)) {
+        found.path.clone()
+    } else {
+        let mut path = dir.join(format!("{}.md", skill_slug(name)));
+        let mut n = 2;
+        while path.exists() {
+            path = dir.join(format!("{}-{}.md", skill_slug(name), n));
+            n += 1;
+        }
+        path
+    };
+    let content = render_skill_file(name, &description, &body, enabled);
+    fs::write(&target, content).map_err(|e| format!("Không ghi được tệp kỹ năng: {e}"))?;
+    let mut s = parse_skill_file(&target, name).ok_or_else(|| "Không đọc lại được kỹ năng vừa lưu.".to_string())?;
+    s.source = if is_project { "project".to_string() } else { "global".to_string() };
+    Ok(skill_json(&s))
+}
+
+#[tauri::command]
+fn delete_skill(state: State<'_, AppState>, name: String, source: Option<String>) -> Result<(), String> {
+    let name = name.trim();
+    if name.is_empty() {
+        return Err("Thiếu tên kỹ năng.".into());
+    }
+    let root = current_root(&state);
+    let is_project = source.as_deref().map(|s| s.trim().eq_ignore_ascii_case("project")).unwrap_or(false);
+    let dir = if is_project { root.join(".dyllo").join("skills") } else { config_dir().join("skills") };
+    let mut existing: Vec<Skill> = Vec::new();
+    load_skills_in_dir(&dir, if is_project { "project" } else { "global" }, &mut existing, true);
+    let found = existing.iter().find(|s| s.name.eq_ignore_ascii_case(name));
+    let Some(found) = found else {
+        return Err(format!("Không tìm thấy kỹ năng '{name}' trong nhóm này."));
+    };
+    fs::remove_file(&found.path).map_err(|e| format!("Không xoá được tệp kỹ năng: {e}"))?;
+    Ok(())
+}
+
+fn rule_json(r: &Rule, source: &str) -> Value {
+    json!({
+        "name": r.name,
+        "when": r.when,
+        "tool": r.tools.join(", "),
+        "match": r.match_text,
+        "action": r.action,
+        "message": r.message,
+        "run": r.run,
+        "timeout_seconds": r.timeout_secs,
+        "enabled": r.enabled,
+        "source": source,
+    })
+}
+
+#[tauri::command]
+fn get_rules(state: State<'_, AppState>) -> Value {
+    let root = current_root(&state);
+    let (rules, errors) = load_all_rules(&root);
+    let out: Vec<Value> = rules.iter().map(|r| rule_json(r, &r.source)).collect();
+    json!({"rules": out, "errors": errors})
+}
+
+fn rule_to_saved_json(v: &Value) -> Value {
+    let s = |k: &str| v.get(k).and_then(|x| x.as_str()).unwrap_or("").trim().to_string();
+    let enabled = match v.get("enabled") {
+        Some(Value::Bool(b)) => *b,
+        Some(Value::String(x)) => !matches!(x.trim().to_lowercase().as_str(), "false" | "0" | "no" | "off"),
+        Some(Value::Number(n)) => n.as_i64().unwrap_or(1) != 0,
+        _ => true,
+    };
+    let timeout_secs = v.get("timeout_seconds").and_then(|x| x.as_u64()).unwrap_or(60).clamp(1, 300);
+    json!({
+        "name": s("name"),
+        "when": if s("when").is_empty() { "before".to_string() } else { s("when") },
+        "tool": if s("tool").is_empty() { "*".to_string() } else { s("tool") },
+        "match": s("match"),
+        "action": if s("action").is_empty() { "note".to_string() } else { s("action") },
+        "message": s("message"),
+        "run": s("run"),
+        "timeout_seconds": timeout_secs,
+        "enabled": enabled,
+    })
+}
+
+#[tauri::command]
+fn save_rules(state: State<'_, AppState>, rules: Vec<Value>, source: Option<String>) -> Result<Value, String> {
+    let root = current_root(&state);
+    let is_project = source.as_deref().map(|s| s.trim().eq_ignore_ascii_case("project")).unwrap_or(false);
+    let path = if is_project { root.join(".dyllo").join("rules.json") } else { config_dir().join("rules.json") };
+    let mut saved: Vec<Value> = Vec::new();
+    for (i, v) in rules.iter().enumerate() {
+        let item = rule_to_saved_json(v);
+        let action = item.get("action").and_then(|x| x.as_str()).unwrap_or("");
+        if action != "block" && action != "run" && action != "note" {
+            return Err(format!("Luật #{} có hành động không hợp lệ (chỉ nhận block, run, note).", i + 1));
+        }
+        if action == "run" && item.get("run").and_then(|x| x.as_str()).unwrap_or("").is_empty() {
+            return Err(format!("Luật #{} có hành động run nhưng thiếu lệnh run.", i + 1));
+        }
+        saved.push(item);
+    }
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent).map_err(|e| format!("Không tạo được thư mục luật: {e}"))?;
+    }
+    let text = serde_json::to_string_pretty(&saved).map_err(|e| e.to_string())?;
+    fs::write(&path, text).map_err(|e| format!("Không ghi được tệp luật: {e}"))?;
+    Ok(get_rules(state))
+}
+
+#[tauri::command]
+fn test_rule(state: State<'_, AppState>, rule: Value, tool: String, args: Value) -> Value {
+    let _ = state;
+    let Some(r) = parse_rule_item(&rule, 0) else {
+        return json!({"ok": false, "error": "Luật chưa hợp lệ: cần hành động block/run/note và lệnh run nếu chọn run."});
+    };
+    let tool = tool.trim();
+    let tool_ok = !tool.is_empty();
+    let matches = tool_ok && rule_matches(&r, tool, &args);
+    let mut note = String::new();
+    if !r.enabled {
+        note.push_str("Luật đang tắt nên sẽ không chạy thật. ");
+    }
+    if !tool_ok {
+        note.push_str("Thiếu tên công cụ để thử. ");
+    } else if matches {
+        note.push_str(&format!("Luật khớp với công cụ {tool}: sẽ {} khi {} thao tác.", match r.action.as_str() {
+            "block" => "chặn",
+            "run" => "chạy lệnh kiểm tra",
+            _ => "ghi chú",
+        }, if r.when == "after" { "sau" } else if r.when == "both" { "trước và sau" } else { "trước" }));
+    } else {
+        let tool_match = r.tools.iter().any(|t| t == "*" || t == tool);
+        if !tool_match {
+            note.push_str(&format!("Không khớp: luật chỉ áp dụng cho công cụ '{}', không áp dụng cho '{tool}'.", r.tools.join(", ")));
+        } else if !r.match_text.is_empty() {
+            note.push_str(&format!("Không khớp: nội dung tham số không chứa từ khoá '{}' (không phân biệt hoa thường).", r.match_text));
+        } else {
+            note.push_str("Không khớp.");
+        }
+    }
+    json!({
+        "ok": true,
+        "matches": matches,
+        "enabled": r.enabled,
+        "when": r.when,
+        "action": r.action,
+        "message": r.message,
+        "run": r.run,
+        "note": note.trim(),
+    })
 }
 
 #[tauri::command]
@@ -5394,14 +6567,8 @@ pub fn run() {
     let state = AppState {
         inner: Arc::new(Inner {
             root: Mutex::new(root),
-            stop: AtomicBool::new(false),
-            running: AtomicBool::new(false),
-            confirm_tx: Mutex::new(None),
-            ask_tx: Mutex::new(None),
-            child_pid: Mutex::new(None),
             chats: Mutex::new(load_chats_disk()),
-            changes: Mutex::new(Vec::new()),
-            undo: Mutex::new(None),
+            runs: Mutex::new(HashMap::new()),
         }),
     };
     let setup_state = state.clone();
@@ -5495,9 +6662,18 @@ pub fn run() {
             preview_document,
             send_message,
             stop_agent,
+            stop_subagent,
+            get_running,
             undo_changes,
             answer_confirm,
             answer_question,
+            notify_user,
+            list_skills,
+            save_skill,
+            delete_skill,
+            get_rules,
+            save_rules,
+            test_rule,
             get_mcp_servers,
             save_mcp_servers,
             read_image_file,

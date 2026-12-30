@@ -155,7 +155,9 @@ input:focus,textarea:focus,select:focus{border-color:rgba(62,139,255,.6)}
 <div class="ov hide" id="confirm">
   <div class="card">
     <h2>Dyllo Agent hỏi</h2>
+    <p id="confirmChat" class="hide" style="font-size:12px;color:var(--text3)"></p>
     <p>Agent muốn chạy lệnh sau trên máy tính của bạn:</p>
+    <p id="confirmReason" class="hide" style="color:#f0b35a;font-weight:600"></p>
     <pre id="confirmCmd"></pre>
     <div class="row">
       <button class="btn ghost" id="denyBtn">Từ chối</button>
@@ -172,8 +174,10 @@ const $ = (s) => document.querySelector(s);
 const esc = (s) => String(s == null ? '' : s).replace(/[&<>"']/g, (c) => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
 let TOKEN = localStorage.getItem('dyllo.web.token') || '';
 const S = { version: '', root: '', roots: [], model: '', reasoning: '', running: false, chats: [], currentId: null, models: [] };
-let RUN = null; // {chatId, exIndex}
+const RUNS = new Map(); // chatId -> exIndex
 let ES = null;
+let PENDING_CONFIRM = null;
+let CONFIRM_Q = [];
 
 function toast(msg, ms) {
   const t = $('#toast');
@@ -266,6 +270,7 @@ function timeAgo(ts) {
 }
 function basename(p) { return String(p || '').replace(/[\\/]+$/, '').split(/[\\/]/).pop() || String(p || ''); }
 function currentChat() { return S.chats.find((c) => c.id === S.currentId) || null; }
+function chatRunning(id) { return !!id && RUNS.has(id); }
 
 /* ---------------- ve ---------------- */
 function renderSidebar() {
@@ -289,9 +294,10 @@ function renderSidebar() {
       '<button class="phead" data-root="' + esc(p.root) + '"><i></i><span>' + esc(name) + '</span></button>';
     if (!p.items.length) html += '<div class="pempty">' + (p.active ? 'Chưa có cuộc trò chuyện.' : '') + '</div>';
     for (const c of p.items) {
+      const run = chatRunning(c.id);
       html += '<div class="crow' + (c.id === S.currentId ? ' on' : '') + '" data-id="' + esc(c.id) + '">' +
         '<button class="ctitle" data-open="' + esc(c.id) + '">' + esc(c.title || 'Cuộc trò chuyện') + '</button>' +
-        '<span class="ctime">' + esc(timeAgo(c.updatedAt)) + '</span>' +
+        (run ? '<span class="ctime" title="Đang chạy">●</span><button class="cdel" data-stop="' + esc(c.id) + '" title="Dừng">■</button>' : '<span class="ctime">' + esc(timeAgo(c.updatedAt)) + '</span>') +
         '<button class="cdel" data-del="' + esc(c.id) + '" title="Xoá">×</button></div>';
     }
     html += '</div>';
@@ -313,6 +319,28 @@ function renderModelSel() {
   for (const m of all) opts.push('<option value="' + esc(m) + '">' + esc(m) + '</option>');
   sel.innerHTML = opts.join('');
   sel.value = S.model || 'auto';
+}
+
+const SUB_ROLE_LABEL = { general: 'Làm chung', researcher: 'Nghiên cứu', tester: 'Kiểm thử', reader: 'Đọc tệp' };
+function renderSubagents(ex) {
+  const list = ex.subagents || [];
+  if (!list.length) return '';
+  let html = '<div class="subagents">';
+  for (const s of list) {
+    const running = s.status === 'running';
+    html += '<div class="tool ' + (running ? '' : (s.ok ? 'done' : 'error')) + '" style="display:block">' +
+      '<div style="display:flex;gap:6px;align-items:center;padding:6px 10px;font-size:13px">' +
+      '<b>' + esc(SUB_ROLE_LABEL[s.role] || 'Agent con') + '</b>' +
+      '<span style="flex:1;min-width:0;overflow:hidden;text-overflow:ellipsis;white-space:nowrap;color:var(--text3)">' + esc(s.task || '') + '</span>' +
+      (running
+        ? '<button class="cdel" data-substop="' + esc(s.id) + '" title="Dừng agent con" style="position:static">■</button>'
+        : '<span class="st">' + (s.ok ? 'xong' : 'lỗi') + '</span>') +
+      '</div>' +
+      (running ? '<div style="padding:0 10px 7px;font-size:12px;color:var(--text3)">' + esc(s.note || 'Đang chạy…') + '</div>' : '') +
+      (!running && s.report ? '<div class="res">' + esc(String(s.report).slice(0, 600)) + '</div>' : '') +
+      '</div>';
+  }
+  return html + '</div>';
 }
 
 function renderSteps(ex) {
@@ -353,7 +381,8 @@ function renderMessages(pin) {
     html += '<div class="amsg"><div class="aname">Dyllo Agent' +
       (ex.model ? '<span class="route">' + esc(ex.model) + '</span>' : '') + '</div>';
     html += renderSteps(ex);
-    if (!ex.done && !ex.error && RUN && RUN.chatId === chat.id && RUN.exIndex === i) {
+    html += renderSubagents(ex);
+    if (!ex.done && !ex.error && RUNS.has(chat.id) && i === chat.exchanges.length - 1) {
       html += '<div class="thinking">Dyllo Agent đang suy nghĩ…</div>';
     }
     if (ex.error) html += '<div class="err">' + esc(ex.error) + '</div>';
@@ -367,20 +396,29 @@ function renderMessages(pin) {
 
 function updateSendBtn() {
   const b = $('#btn-send');
-  b.classList.toggle('stop', !!RUN);
-  b.textContent = RUN ? '■' : '↑';
-  b.title = RUN ? 'Dừng' : 'Gửi';
-  $('#dot').classList.toggle('busy', !!RUN);
-  b.disabled = !RUN && !$('#input').value.trim();
+  const run = chatRunning(S.currentId);
+  b.classList.toggle('stop', run);
+  b.textContent = run ? '■' : '↑';
+  b.title = run ? 'Dừng cuộc trò chuyện này' : 'Gửi';
+  $('#dot').classList.toggle('busy', RUNS.size > 0);
+  b.disabled = !run && !$('#input').value.trim();
 }
 
 /* ---------------- du lieu ---------------- */
 async function reloadChats(silent) {
   try {
     const d = await api('/api/chats');
-    if (RUN) return; // dang chay: giu ban dang sua
-    S.chats = Array.isArray(d.chats) ? d.chats : [];
-    S.chats.forEach((c) => { c.exchanges = c.exchanges || []; c.apiMessages = c.apiMessages || []; c.changes = c.changes || []; c.tokens = c.tokens || { in: 0, out: 0 }; });
+    const backend = (Array.isArray(d.chats) ? d.chats : []).map((c) => {
+      c.exchanges = c.exchanges || []; c.apiMessages = c.apiMessages || []; c.changes = c.changes || []; c.tokens = c.tokens || { in: 0, out: 0 };
+      return c;
+    });
+    const local = new Map(S.chats.map((c) => [c.id, c]));
+    const merged = backend.map((c) => (RUNS.has(c.id) && local.get(c.id) ? local.get(c.id) : c));
+    for (const [id, c] of local) {
+      if (RUNS.has(id) && !merged.some((x) => x.id === id)) merged.push(c);
+    }
+    S.chats = merged;
+    if (S.currentId && !S.chats.some((c) => c.id === S.currentId)) S.currentId = null;
     renderMessages();
     updateSendBtn();
   } catch (e) { if (!silent) toast(e.message); }
@@ -413,8 +451,8 @@ async function saveChat(chat) {
 
 /* ---------------- gui tin ---------------- */
 async function onSend() {
-  if (RUN) {
-    try { await api('/api/stop', { method: 'POST', body: '{}' }); } catch (e) { toast(e.message); }
+  if (chatRunning(S.currentId)) {
+    try { await api('/api/stop', { method: 'POST', body: JSON.stringify({ chat_id: S.currentId }) }); } catch (e) { toast(e.message); }
     return;
   }
   const input = $('#input');
@@ -434,10 +472,10 @@ async function onSend() {
     S.chats.unshift(chat);
   }
   chat.updatedAt = Date.now();
-  const ex = { user: text, steps: [], done: false, error: null, stopped: false, startedAt: Date.now() };
+  const ex = { user: text, steps: [], subagents: [], done: false, error: null, stopped: false, startedAt: Date.now() };
   chat.exchanges.push(ex);
   S.currentId = chat.id;
-  RUN = { chatId: chat.id, exIndex: chat.exchanges.length - 1 };
+  RUNS.set(chat.id, chat.exchanges.length - 1);
   input.value = '';
   autoGrow();
   await saveChat(chat);
@@ -454,47 +492,76 @@ async function onSend() {
   } catch (e) {
     ex.error = e.message;
     ex.done = true;
-    RUN = null;
+    RUNS.delete(chat.id);
     await saveChat(chat);
     renderMessages(true);
     updateSendBtn();
   }
 }
 
-function handleEvent(ev) {
+function showNextConfirm() {
+  if (PENDING_CONFIRM || !CONFIRM_Q.length) return;
+  PENDING_CONFIRM = CONFIRM_Q.shift();
+  $('#confirmCmd').textContent = PENDING_CONFIRM.command || '';
+  const r = $('#confirmReason');
+  if (r) {
+    r.textContent = PENDING_CONFIRM.reason ? ('Lý do: ' + PENDING_CONFIRM.reason) : '';
+    r.classList.toggle('hide', !PENDING_CONFIRM.reason);
+  }
+  const c = $('#confirmChat');
+  if (c) {
+    const ch = S.chats.find((x) => x.id === PENDING_CONFIRM.chatId);
+    c.textContent = ch ? ('Từ cuộc trò chuyện: ' + (ch.title || 'Cuộc trò chuyện')) : '';
+    c.classList.toggle('hide', !ch);
+  }
+  $('#confirm').classList.remove('hide');
+}
+
+function answerConfirm(ok) {
+  const p = PENDING_CONFIRM;
+  PENDING_CONFIRM = null;
+  $('#confirm').classList.add('hide');
+  const body = { ok, chat_id: (p && p.chatId) || '' };
+  if (p && p.requestId != null) body.request_id = p.requestId;
+  api('/api/confirm', { method: 'POST', body: JSON.stringify(body) }).catch(() => {});
+  setTimeout(showNextConfirm, 40);
+}
+
+async function handleEvent(ev) {
   if (!ev || !ev.type) return;
   if (ev.type === 'chats_changed') {
-    if (!RUN && ev.from === 'web') reloadChats(true);
-    else if (!RUN) reloadChats(true);
+    reloadChats(true);
     return;
   }
   if (ev.type === 'confirm_request') {
-    if (RUN && (!ev.chat_id || ev.chat_id === RUN.chatId)) {
-      $('#confirmCmd').textContent = ev.command || '';
-      $('#confirm').classList.remove('hide');
-    }
+    CONFIRM_Q.push({ command: ev.command || '', reason: ev.reason || '', chatId: ev.chat_id || '', requestId: ev.request_id });
+    showNextConfirm();
     return;
   }
   if (ev.type === 'ask_request') {
-    if (RUN && (!ev.chat_id || ev.chat_id === RUN.chatId)) {
-      const opts = Array.isArray(ev.options) ? ev.options : [];
-      const text = (ev.question || '') + '\n\n' + opts.map((o, i) => (i + 1) + '. ' + o).join('\n');
-      const a = window.prompt(text, opts[0] || '');
-      let answer = '';
-      if (a != null) {
-        const t = a.trim();
-        const n = parseInt(t, 10);
-        answer = (/^\d+$/.test(t) && n >= 1 && n <= opts.length) ? opts[n - 1] : t;
-      }
-      api('/api/answer', { method: 'POST', body: JSON.stringify({ answer }) }).catch(() => {});
+    const opts = Array.isArray(ev.options) ? ev.options : [];
+    const text = (ev.question || '') + '\n\n' + opts.map((o, i) => (i + 1) + '. ' + o).join('\n');
+    const a = window.prompt(text, opts[0] || '');
+    let answer = '';
+    if (a != null) {
+      const t = a.trim();
+      const n = parseInt(t, 10);
+      answer = (/^\d+$/.test(t) && n >= 1 && n <= opts.length) ? opts[n - 1] : t;
     }
+    const body = { answer };
+    if (ev.chat_id) body.chat_id = ev.chat_id;
+    if (ev.request_id != null) body.request_id = ev.request_id;
+    api('/api/answer', { method: 'POST', body: JSON.stringify(body) }).catch(() => {});
     return;
   }
-  if (!RUN) return;
-  if (ev.chat_id && ev.chat_id !== RUN.chatId) return;
-  const chat = S.chats.find((c) => c.id === RUN.chatId);
-  const ex = chat && chat.exchanges[RUN.exIndex];
-  if (!chat || !ex) return;
+  const cid = ev.chat_id || S.currentId;
+  const chat = S.chats.find((c) => c.id === cid);
+  if (!chat) { reloadChats(true); return; }
+  let ex = null;
+  if (chatRunning(chat.id)) ex = chat.exchanges[RUNS.get(chat.id)];
+  if (!ex) ex = chat.exchanges.slice().reverse().find((x) => !x.done && !x.error) || chat.exchanges[chat.exchanges.length - 1];
+  if (!ex) return;
+  const isCurrent = chat.id === S.currentId;
   let save = false;
   switch (ev.type) {
     case 'reasoning':
@@ -510,6 +577,20 @@ function handleEvent(ev) {
       let t = ex.steps.find((s) => s.type === 'tool' && s.id === ev.id);
       if (!t) { for (let i = ex.steps.length - 1; i >= 0; i--) { if (ex.steps[i].type === 'tool' && ex.steps[i].status === 'running') { t = ex.steps[i]; break; } } }
       if (t) { t.status = ev.ok ? 'done' : 'error'; t.result = ev.result; if (ev.args) t.args = ev.args; }
+      break;
+    }
+    case 'subagent_start':
+      ex.subagents = ex.subagents || [];
+      ex.subagents.push({ id: ev.id || '', role: ev.role || 'general', task: ev.task || '', status: 'running', note: 'Đang khởi động…', ok: false, report: '' });
+      break;
+    case 'subagent_update': {
+      const s = (ex.subagents || []).find((x) => x.id === ev.id);
+      if (s && s.status === 'running' && ev.note) s.note = ev.note;
+      break;
+    }
+    case 'subagent_end': {
+      const s = (ex.subagents || []).find((x) => x.id === ev.id);
+      if (s) { s.status = 'done'; s.ok = !!ev.ok; s.report = ev.report || ''; s.note = ''; }
       break;
     }
     case 'route':
@@ -534,16 +615,26 @@ function handleEvent(ev) {
       ex.stopped = true;
       break;
     case 'done':
-      $('#confirm').classList.add('hide');
-      RUN = null;
+      RUNS.delete(chat.id);
+      if (PENDING_CONFIRM && PENDING_CONFIRM.chatId === chat.id) {
+        PENDING_CONFIRM = null;
+        $('#confirm').classList.add('hide');
+        setTimeout(showNextConfirm, 40);
+      }
+      CONFIRM_Q = CONFIRM_Q.filter((x) => x.chatId !== chat.id);
       ex.done = true;
       chat.updatedAt = Date.now();
       save = true;
+      if (!isCurrent || document.hidden) toast((ex.error ? 'Lỗi: ' : 'Xong: ') + (chat.title || 'Cuộc trò chuyện'), 5000);
       break;
   }
-  if (save) saveChat(chat);
-  renderMessages(true);
-  updateSendBtn();
+  if (save) await saveChat(chat);
+  if (isCurrent) {
+    renderMessages(true);
+    updateSendBtn();
+  } else if (ev.type === 'done') {
+    renderSidebar();
+  }
   if (ev.type === 'done') reloadChats(true);
 }
 
@@ -558,9 +649,20 @@ function connectEvents() {
 async function bootAfterLogin() {
   $('#login').classList.add('hide');
   await Promise.all([reloadState(), reloadChats()]);
+  try {
+    const st = await api('/api/state');
+    (st.running_chats || []).forEach((cid) => {
+      const c = S.chats.find((x) => x.id === cid);
+      if (!c || !c.exchanges || !c.exchanges.length) return;
+      const idx = c.exchanges.length - 1;
+      if (!c.exchanges[idx].done) RUNS.set(cid, idx);
+    });
+    if (RUNS.size) toast(RUNS.size + ' cuộc trò chuyện đang chạy.');
+  } catch (e) {}
   connectEvents();
-  if (S.running) toast('Agent đang chạy một cuộc trò chuyện khác.');
   $('#input').focus();
+  renderMessages();
+  updateSendBtn();
   reloadModels();
 }
 
@@ -588,16 +690,25 @@ function bind() {
     } catch (err) { toast(err.message); renderModelSel(); }
   };
   $('#chatlist').onclick = async (e) => {
+    const stop = e.target.closest('[data-stop]');
+    if (stop) {
+      const id = stop.dataset.stop;
+      try { await api('/api/stop', { method: 'POST', body: JSON.stringify({ chat_id: id }) }); } catch (err) { toast(err.message); }
+      return;
+    }
     const del = e.target.closest('[data-del]');
     if (del) {
       const id = del.dataset.del;
       const c = S.chats.find((x) => x.id === id);
       if (!c || !confirm('Xoá "' + (c.title || 'Cuộc trò chuyện') + '"? Không hoàn tác được.')) return;
       try {
+        if (chatRunning(id)) { try { await api('/api/stop', { method: 'POST', body: JSON.stringify({ chat_id: id }) }); } catch (err) {} }
         await api('/api/chat/delete', { method: 'POST', body: JSON.stringify({ id }) });
+        RUNS.delete(id);
         S.chats = S.chats.filter((x) => x.id !== id);
         if (S.currentId === id) S.currentId = null;
         renderMessages();
+        updateSendBtn();
       } catch (err) { toast(err.message); }
       return;
     }
@@ -621,7 +732,7 @@ function bind() {
     if (open) {
       const id = open.dataset.open;
       const c = S.chats.find((x) => x.id === id);
-      if (!c || RUN) return;
+      if (!c) return;
       if (c.root && c.root !== S.root) {
         try { await api('/api/root', { method: 'POST', body: JSON.stringify({ root: c.root }) }); S.root = c.root; } catch (err) { toast(err.message); return; }
       }
@@ -646,8 +757,21 @@ function bind() {
   $('#btn-send').onclick = onSend;
   $('#autorun').checked = localStorage.getItem('dyllo.web.autorun') === '1';
   $('#autorun').onchange = () => localStorage.setItem('dyllo.web.autorun', $('#autorun').checked ? '1' : '0');
-  $('#allowBtn').onclick = async () => { $('#confirm').classList.add('hide'); try { await api('/api/confirm', { method: 'POST', body: JSON.stringify({ ok: true }) }); } catch (e) {} };
-  $('#denyBtn').onclick = async () => { $('#confirm').classList.add('hide'); try { await api('/api/confirm', { method: 'POST', body: JSON.stringify({ ok: false }) }); } catch (e) {} };
+  $('#allowBtn').onclick = () => answerConfirm(true);
+  $('#denyBtn').onclick = () => answerConfirm(false);
+  $('#messages').onclick = async (e) => {
+    const b = e.target.closest('[data-substop]');
+    if (!b) return;
+    const id = b.dataset.substop;
+    b.disabled = true;
+    try { await api('/api/subagent/stop', { method: 'POST', body: JSON.stringify({ id }) }); } catch (err) { toast(err.message); }
+    const ch = currentChat();
+    for (const x of ((ch && ch.exchanges) || [])) {
+      const s = (x.subagents || []).find((y) => y.id === id);
+      if (s && s.status === 'running') s.note = 'Đang dừng…';
+    }
+    renderMessages();
+  };
   $('#loginBtn').onclick = async () => {
     const t = $('#tokenIn').value.trim();
     if (!t) return;

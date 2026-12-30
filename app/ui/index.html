@@ -174,7 +174,7 @@
           </button>
         </div>
       </div>
-      <div class="composer-foot">Dyllo Agent chỉ làm việc trong thư mục đã chọn. Lệnh shell luôn hỏi trước, trừ khi bạn bật “Tự chạy lệnh”.</div>
+      <div class="composer-foot">Dyllo Agent chỉ làm việc trong thư mục đã chọn. Lệnh thường tự chạy khi bật “Tự chạy lệnh”. Lệnh rủi ro hoặc chạm đường dẫn ngoài dự án luôn hỏi trước; lệnh nguy hiểm luôn bị chặn.</div>
     </div>
 
     <!-- Menu dinh kem -->
@@ -239,7 +239,9 @@
       <svg viewBox="0 0 20 20"><path d="M3.5 5l4.5 5-4.5 5M10.5 5l4.5 5-4.5 5"/></svg>
     </div>
     <h2>Dyllo Agent hỏi</h2>
+    <p id="confirm-chat" class="confirm-chat hidden"></p>
     <p>Dyllo Agent muốn thực hiện thao tác sau trong thư mục làm việc:</p>
+    <div class="confirm-reason hidden" id="confirm-reason"></div>
     <pre class="confirm-cmd" id="confirm-cmd"></pre>
     <div class="modal-actions">
       <button class="btn ghost" id="confirm-deny">Từ chối</button>
@@ -255,6 +257,7 @@
       <svg viewBox="0 0 20 20"><path d="M7.5 7.5a2.5 2.5 0 1 1 3.8 2.1c-1 .6-1.3 1.1-1.3 2.1M10 14.2v.3"/></svg>
     </div>
     <h2>Dyllo Agent hỏi</h2>
+    <p id="ask-chat" class="confirm-chat hidden"></p>
     <p class="ask-question" id="ask-question"></p>
     <div class="ask-options" id="ask-options"></div>
     <div class="ask-custom">
@@ -289,7 +292,7 @@
         <input id="set-key" type="password" placeholder="Dán API Key vào đây" spellcheck="false" autocomplete="off">
         <button class="btn ghost sm" id="set-key-toggle" type="button">Hiện</button>
       </div>
-      <small>Key chỉ lưu trong tệp cấu hình trên máy bạn: %APPDATA%\Dyllo Agent\config.json</small>
+      <small>Key được mã hoá bằng Windows DPAPI (chỉ tài khoản Windows của bạn giải mã được) và lưu trong %APPDATA%\Dyllo Agent\config.json.</small>
     </label>
     <div class="field">
       <span>Model</span>
@@ -319,7 +322,70 @@
         <button class="btn ghost sm hidden" id="serveo-reg" type="button" title="Đăng nhập Google/GitHub 1 lần để có tên cố định, nhanh hơn">Đăng ký Serveo (nhanh, tên cố định)</button>
         <button class="btn ghost sm" id="open-cfg" type="button">Mở thư mục cấu hình</button>
       </div>
-      <small>Đóng cửa sổ app sẽ thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Kỹ năng: tệp <b>.dyllo/skills/*.md</b> trong dự án. MCP: tệp <b>mcp.json</b> trong thư mục cấu hình.</small>
+      <small>Đóng cửa sổ app sẽ thu xuống khay hệ thống, agent và máy chủ web vẫn chạy. Kỹ năng và luật có thể thêm ngay bên dưới. MCP: tệp <b>mcp.json</b> trong thư mục cấu hình.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">KỸ NĂNG (SKILLS)</div>
+      <div id="skill-list" class="skill-list">Đang đọc…</div>
+      <div class="mcp-form">
+        <input id="skill-name" type="text" placeholder="Tên kỹ năng (vd: viet-blog)" spellcheck="false" autocomplete="off">
+        <input id="skill-desc" type="text" placeholder="Khi nào dùng (mô tả ngắn)" spellcheck="false" autocomplete="off">
+        <textarea id="skill-body" rows="3" placeholder="Nội dung hướng dẫn cho Dyllo Agent…" spellcheck="false"></textarea>
+        <div class="web-actions">
+          <select id="skill-scope" class="mini-select">
+            <option value="global">Mọi dự án</option>
+            <option value="project">Chỉ dự án này</option>
+          </select>
+          <label class="upd-check"><input type="checkbox" id="skill-enabled" checked><span>Bật</span></label>
+          <button class="btn ghost sm" id="skill-save" type="button">Lưu kỹ năng</button>
+          <button class="btn ghost sm hidden" id="skill-cancel" type="button">Huỷ sửa</button>
+        </div>
+      </div>
+      <small>Kỹ năng đang bật được đưa vào danh sách cho Dyllo Agent; agent gọi <b>use_skill</b> khi cần. Kỹ năng "Mọi dự án" lưu ở thư mục cấu hình; "Chỉ dự án này" lưu ở <b>.dyllo/skills</b> trong dự án.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">LUẬT TỰ ĐỘNG (RULES)</div>
+      <div id="rule-list" class="rule-list">Đang đọc…</div>
+      <div class="mcp-form">
+        <input id="rule-name" type="text" placeholder="Tên luật (vd: khong sua thu muc build)" spellcheck="false" autocomplete="off">
+        <div class="rule-row">
+          <select id="rule-when">
+            <option value="before">Trước thao tác</option>
+            <option value="after">Sau thao tác</option>
+            <option value="both">Cả trước và sau</option>
+          </select>
+          <select id="rule-action">
+            <option value="block">Chặn thao tác</option>
+            <option value="note">Thêm ghi chú</option>
+            <option value="run">Chạy lệnh kiểm tra</option>
+          </select>
+        </div>
+        <input id="rule-tool" type="text" placeholder="Công cụ áp dụng: * hoặc write_file, run_command…" value="*" spellcheck="false" autocomplete="off">
+        <input id="rule-match" type="text" placeholder="Từ khoá trong tham số (tuỳ chọn, vd: build/)" spellcheck="false" autocomplete="off">
+        <input id="rule-message" type="text" placeholder="Thông báo hoặc ghi chú (tuỳ chọn)" spellcheck="false" autocomplete="off">
+        <input id="rule-run" type="text" placeholder="Lệnh chạy khi kiểm tra (chỉ khi hành động = Chạy lệnh kiểm tra)" spellcheck="false" autocomplete="off">
+        <div class="web-actions">
+          <select id="rule-scope" class="mini-select">
+            <option value="global">Mọi dự án</option>
+            <option value="project">Chỉ dự án này</option>
+          </select>
+          <label class="upd-check"><input type="checkbox" id="rule-enabled" checked><span>Bật</span></label>
+          <button class="btn ghost sm" id="rule-save" type="button">Lưu luật</button>
+          <button class="btn ghost sm hidden" id="rule-cancel" type="button">Huỷ sửa</button>
+        </div>
+      </div>
+      <small>Luật chặn/ghi chú/chạy lệnh trước hoặc sau mỗi công cụ. Lệnh của luật vẫn bị chặn nếu nguy hiểm và hỏi lại nếu rủi ro hoặc ra ngoài dự án.</small>
+      <div class="rule-test-box">
+        <div class="rule-test-title">THỬ LUẬT</div>
+        <div class="rule-row">
+          <input id="rule-test-tool" type="text" placeholder="Công cụ thử (vd: write_file)" value="write_file" spellcheck="false">
+          <input id="rule-test-args" type="text" placeholder='Tham số thử dạng JSON (vd: {"path":"build/app.js"})' value='{"path":"build/app.js"}' spellcheck="false">
+        </div>
+        <div class="web-actions">
+          <button class="btn ghost sm" id="rule-test" type="button">Thử luật với tham số này</button>
+        </div>
+        <div id="rule-test-result" class="rule-test-result"></div>
+      </div>
     </div>
     <div class="web-box">
       <div class="web-title">CHI PHÍ &amp; GIỚI HẠN TOKEN</div>
