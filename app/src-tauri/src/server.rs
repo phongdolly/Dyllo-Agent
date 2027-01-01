@@ -584,11 +584,38 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
         if let Some(r) = body.get("reasoning").and_then(|v| v.as_str()) {
             cfg.reasoning = clean_reasoning(r);
         }
+        if let Some(v) = body.get("max_requests_per_minute").and_then(|v| v.as_u64()) {
+            cfg.max_requests_per_minute = (v as u32).clamp(1, 2000);
+        }
+        if let Some(v) = body.get("max_concurrent_requests").and_then(|v| v.as_u64()) {
+            cfg.max_concurrent_requests = (v as u32).clamp(1, 64);
+        }
+        if let Some(v) = body.get("max_requests_per_retry").and_then(|v| v.as_u64()) {
+            cfg.max_requests_per_retry = (v as u32).clamp(1, 8);
+        }
+        if let Some(v) = body.get("max_request_body_bytes").and_then(|v| v.as_u64()) {
+            cfg.max_request_body_bytes = v.clamp(64_000, 50_000_000);
+        }
+        if let Some(v) = body.get("enable_context_trim").and_then(|v| v.as_bool()) {
+            cfg.enable_context_trim = v;
+        }
+        if let Some(v) = body.get("context_trim_percent").and_then(|v| v.as_u64()) {
+            cfg.context_trim_percent = (v as u32).clamp(20, 95);
+        }
         if let Err(e) = save_config(&cfg) {
             respond_json(stream, 500, &json!({"error": e}));
             return;
         }
-        respond_json(stream, 200, &json!({"model": cfg.model, "reasoning": cfg.reasoning}));
+        respond_json(stream, 200, &json!({
+            "model": cfg.model,
+            "reasoning": cfg.reasoning,
+            "max_requests_per_minute": cfg.max_requests_per_minute,
+            "max_concurrent_requests": cfg.max_concurrent_requests,
+            "max_requests_per_retry": cfg.max_requests_per_retry,
+            "max_request_body_bytes": cfg.max_request_body_bytes,
+            "enable_context_trim": cfg.enable_context_trim,
+            "context_trim_percent": cfg.context_trim_percent
+        }));
         return;
     }
 

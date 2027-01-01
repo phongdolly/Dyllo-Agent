@@ -30,7 +30,7 @@ mod sites;
 mod templates;
 mod uia;
 
-const VERSION: &str = "1.21.0";
+const VERSION: &str = "1.22.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -74,7 +74,25 @@ struct Config {
     autostart: bool,
     #[serde(default)]
     max_chat_tokens: u64,
+    #[serde(default = "default_max_rpm")]
+    max_requests_per_minute: u32,
+    #[serde(default = "default_max_concurrent")]
+    max_concurrent_requests: u32,
+    #[serde(default = "default_max_retries")]
+    max_requests_per_retry: u32,
+    #[serde(default = "default_max_body_bytes")]
+    max_request_body_bytes: u64,
+    #[serde(default = "default_true")]
+    enable_context_trim: bool,
+    #[serde(default = "default_trim_percent")]
+    context_trim_percent: u32,
 }
+
+fn default_max_rpm() -> u32 { 120 }
+fn default_max_concurrent() -> u32 { 4 }
+fn default_max_retries() -> u32 { 4 }
+fn default_max_body_bytes() -> u64 { 1_500_000 }
+fn default_trim_percent() -> u32 { 70 }
 
 fn default_true() -> bool {
     true
@@ -128,6 +146,12 @@ impl Default for Config {
             tunnel_on: false,
             autostart: false,
             max_chat_tokens: 0,
+            max_requests_per_minute: default_max_rpm(),
+            max_concurrent_requests: default_max_concurrent(),
+            max_requests_per_retry: default_max_retries(),
+            max_request_body_bytes: default_max_body_bytes(),
+            enable_context_trim: true,
+            context_trim_percent: default_trim_percent(),
         }
     }
 }
@@ -324,6 +348,24 @@ fn load_config() -> Config {
             if let Some(v) = data.get("max_chat_tokens").and_then(|v| v.as_u64()) {
                 cfg.max_chat_tokens = v;
             }
+            if let Some(v) = data.get("max_requests_per_minute").and_then(|v| v.as_u64()) {
+                cfg.max_requests_per_minute = (v as u32).clamp(1, 2000);
+            }
+            if let Some(v) = data.get("max_concurrent_requests").and_then(|v| v.as_u64()) {
+                cfg.max_concurrent_requests = (v as u32).clamp(1, 64);
+            }
+            if let Some(v) = data.get("max_requests_per_retry").and_then(|v| v.as_u64()) {
+                cfg.max_requests_per_retry = (v as u32).clamp(1, 8);
+            }
+            if let Some(v) = data.get("max_request_body_bytes").and_then(|v| v.as_u64()) {
+                cfg.max_request_body_bytes = v.clamp(64_000, 50_000_000);
+            }
+            if let Some(v) = data.get("enable_context_trim").and_then(|v| v.as_bool()) {
+                cfg.enable_context_trim = v;
+            }
+            if let Some(v) = data.get("context_trim_percent").and_then(|v| v.as_u64()) {
+                cfg.context_trim_percent = (v as u32).clamp(20, 95);
+            }
         }
     }
     if needs_encrypt && !cfg.api_key.is_empty() {
@@ -367,6 +409,12 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         "tunnel_on": cfg.tunnel_on,
         "autostart": cfg.autostart,
         "max_chat_tokens": cfg.max_chat_tokens,
+        "max_requests_per_minute": cfg.max_requests_per_minute,
+        "max_concurrent_requests": cfg.max_concurrent_requests,
+        "max_requests_per_retry": cfg.max_requests_per_retry,
+        "max_request_body_bytes": cfg.max_request_body_bytes,
+        "enable_context_trim": cfg.enable_context_trim,
+        "context_trim_percent": cfg.context_trim_percent,
     });
     let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     fs::write(config_path(), text + "\n").map_err(|e| format!("Không ghi được config.json: {e}"))
@@ -958,15 +1006,107 @@ pub(crate) fn persist_chats(state: &AppState) {
 // Goi API (tuong thich OpenAI)
 // ---------------------------------------------------------------------------
 
+static REQUEST_TIMES: OnceLock<Mutex<std::collections::VecDeque<Instant>>> = OnceLock::new();
+static CONCURRENT_NOW: OnceLock<Mutex<u32>> = OnceLock::new();
+static LAST_BLOCK_AT: OnceLock<Mutex<Option<Instant>>> = OnceLock::new();
+
+fn request_times() -> &'static Mutex<std::collections::VecDeque<Instant>> {
+    REQUEST_TIMES.get_or_init(|| Mutex::new(std::collections::VecDeque::new()))
+}
+fn concurrent_now() -> &'static Mutex<u32> {
+    CONCURRENT_NOW.get_or_init(|| Mutex::new(0))
+}
+fn last_block_at() -> &'static Mutex<Option<Instant>> {
+    LAST_BLOCK_AT.get_or_init(|| Mutex::new(None))
+}
+
+fn note_rate_wait(reason: &str, wait_s: u64) {
+    if wait_s > 0 {
+        emit(None, json!({"type": "api_notice", "message": format!("{reason} — chờ {wait_s} giây rồi tự thử lại.")}));
+    }
+}
+
+fn wait_for_slot(cfg: &Config) -> bool {
+    let limit = cfg.max_requests_per_minute.max(1) as usize;
+    let conc_limit = cfg.max_concurrent_requests.max(1);
+    for _ in 0..240 {
+        let now = Instant::now();
+        let mut wait_s = 0u64;
+        {
+            let mut q = request_times().lock().unwrap();
+            while let Some(&t) = q.front() {
+                if now.duration_since(t) > Duration::from_secs(60) {
+                    q.pop_front();
+                } else {
+                    break;
+                }
+            }
+            if q.len() >= limit {
+                let oldest = q.front().copied().unwrap_or(now);
+                let wait = Duration::from_secs(60).saturating_sub(now.duration_since(oldest));
+                wait_s = wait.as_secs().max(1).min(10);
+            }
+        }
+        if wait_s > 0 {
+            note_rate_wait("Đã chạm giới hạn tốc độ phía client", wait_s);
+            thread::sleep(Duration::from_secs(wait_s));
+            continue;
+        }
+        let mut entered = false;
+        {
+            let mut c = concurrent_now().lock().unwrap();
+            if *c < conc_limit {
+                *c += 1;
+                entered = true;
+            }
+        }
+        if !entered {
+            thread::sleep(Duration::from_millis(250));
+            continue;
+        }
+        {
+            let mut q = request_times().lock().unwrap();
+            q.push_back(Instant::now());
+        }
+        return true;
+    }
+    false
+}
+
+struct SlotGuard;
+impl Drop for SlotGuard {
+    fn drop(&mut self) {
+        let mut c = concurrent_now().lock().unwrap();
+        *c = c.saturating_sub(1);
+    }
+}
+
+fn parse_retry_after(resp: &ureq::Response) -> Option<u64> {
+    resp.header("retry-after")
+        .and_then(|v| v.trim().parse::<u64>().ok())
+        .map(|v| v.clamp(1, 120))
+}
+
 fn api_request(cfg: &Config, method: &str, path: &str, body: Option<Value>, timeout: u64) -> Result<Value, String> {
     let url = format!("{}{}", cfg.base_url.trim_end_matches('/'), path);
     let agent = ureq::AgentBuilder::new()
         .timeout_connect(Duration::from_secs(30))
         .timeout(Duration::from_secs(timeout))
         .build();
-    let retries = 4usize;
+    let retries = (cfg.max_requests_per_retry.max(1) as usize).min(8);
     let mut last = String::new();
+    if let Some(t) = *last_block_at().lock().unwrap() {
+        let since = t.elapsed().as_secs();
+        if since < 20 {
+            let wait = 2u64.min(20 - since);
+            thread::sleep(Duration::from_secs(wait));
+        }
+    }
     for attempt in 0..retries {
+        if !wait_for_slot(cfg) {
+            return Err("Đã chờ quá lâu do giới hạn tốc độ phía client (quá nhiều request cùng lúc). Thử lại sau.".into());
+        }
+        let _guard = SlotGuard;
         let mut req = agent
             .request(method, &url)
             .set("Content-Type", "application/json")
@@ -975,6 +1115,7 @@ fn api_request(cfg: &Config, method: &str, path: &str, body: Option<Value>, time
         if !cfg.api_key.trim().is_empty() {
             req = req.set("Authorization", &format!("Bearer {}", cfg.api_key.trim()));
         }
+        let body_bytes = body.as_ref().map(|b| b.to_string().len()).unwrap_or(0);
         let result = match &body {
             Some(b) => req.send_json(b.clone()),
             None => req.call(),
@@ -988,17 +1129,34 @@ fn api_request(cfg: &Config, method: &str, path: &str, body: Option<Value>, time
                 return serde_json::from_str::<Value>(&raw).map_err(|e| format!("Phản hồi không hợp lệ: {e}"));
             }
             Err(ureq::Error::Status(code, resp)) => {
+                let retry_after = parse_retry_after(&resp);
                 let detail = resp.into_string().unwrap_or_default();
                 let low = detail.to_lowercase();
                 let overload = low.contains("high load") || low.contains("temporarily unavailable");
-                last = if overload {
+                let blocked = code == 403 && (low.contains("block") || low.contains("banned") || low.contains("forbidden") || low.contains("rate"));
+                let too_large = code == 413 || low.contains("length limit exceeded") || low.contains("payload too large") || low.contains("request body");
+                if code == 429 || too_large || blocked {
+                    *last_block_at().lock().unwrap() = Some(Instant::now());
+                }
+                last = if too_large {
+                    format!("Dữ liệu gửi lên quá lớn (HTTP 413, {:.0} KB). Dyllo sẽ tự cắt bớt lịch sử/ảnh rồi thử lại.", body_bytes as f64 / 1024.0)
+                } else if code == 429 || blocked {
+                    format!("Bị giới hạn tần suất hoặc chặn tạm thời (HTTP {code}). Dyllo sẽ chờ rồi tự thử lại.")
+                } else if overload {
                     format!("Model đang quá tải phía máy chủ (HTTP {code}). Thử lại sau ít phút.")
                 } else {
                     format!("HTTP {code}: {}", detail.chars().take(600).collect::<String>())
                 };
-                let retryable = code == 429 || code >= 500 || overload;
+                let retryable = code == 429 || code >= 500 || overload || blocked;
                 if retryable && attempt + 1 < retries {
-                    thread::sleep(Duration::from_secs(3 * (attempt as u64 + 1)));
+                    let base = retry_after.unwrap_or_else(|| {
+                        let exp = 2u64.saturating_mul(1u64 << attempt.min(5));
+                        let jitter = (now_millis() % 1000) as u64 / 1000;
+                        (exp + jitter).min(60)
+                    });
+                    let wait = base.min(60);
+                    note_rate_wait(&last, wait);
+                    thread::sleep(Duration::from_secs(wait));
                     continue;
                 }
                 return Err(last);
@@ -1006,7 +1164,8 @@ fn api_request(cfg: &Config, method: &str, path: &str, body: Option<Value>, time
             Err(ureq::Error::Transport(t)) => {
                 last = format!("Không kết nối được tới {url}: {t}");
                 if attempt + 1 < retries {
-                    thread::sleep(Duration::from_secs(2 * (attempt as u64 + 1)));
+                    let wait = (2u64 * (attempt as u64 + 1)).min(20);
+                    thread::sleep(Duration::from_secs(wait));
                     continue;
                 }
                 return Err(last);
@@ -1265,6 +1424,152 @@ fn message_plain_text(m: &Value) -> String {
     }
 }
 
+fn strip_images_one(m: &mut Value) -> bool {
+    let replaced = match m.get("content") {
+        Some(Value::Array(parts)) => {
+            if !parts.iter().any(|p| p.get("type").and_then(|v| v.as_str()) == Some("image_url")) {
+                None
+            } else {
+                Some(json!(parts
+                    .iter()
+                    .map(|p| match p.get("type").and_then(|t| t.as_str()) {
+                        Some("text") => p.get("text").and_then(|t| t.as_str()).unwrap_or("").to_string(),
+                        Some("image_url") => "[Ảnh đã lược khỏi ngữ cảnh để giảm kích thước gửi meoai; xem lại đường dẫn ảnh ở tin nhắn trước.]".to_string(),
+                        _ => String::new(),
+                    })
+                    .filter(|s| !s.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")))
+            }
+        }
+        _ => None,
+    };
+    if let Some(s) = replaced {
+        m["content"] = s;
+        true
+    } else {
+        false
+    }
+}
+
+fn truncate_tool_content(m: &mut Value, cap: usize) -> bool {
+    if m.get("role").and_then(|v| v.as_str()) != Some("tool") {
+        return false;
+    }
+    match m.get("content") {
+        Some(Value::Array(parts)) => {
+            let joined: String = parts
+                .iter()
+                .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                .collect::<Vec<_>>()
+                .join("\n");
+            let cut = cut_chars(&joined, cap);
+            if cut == joined {
+                return false;
+            }
+            m["content"] = json!(cut);
+            true
+        }
+        Some(Value::String(s)) => {
+            if s.chars().count() <= cap {
+                return false;
+            }
+            m["content"] = json!(cut_chars(s, cap));
+            true
+        }
+        _ => false,
+    }
+}
+
+fn compact_messages_to_budget(messages: &mut Vec<Value>, budget: usize) -> bool {
+    if messages.is_empty() || budget == 0 {
+        return false;
+    }
+    let mut changed = false;
+    let current_total = |msgs: &Vec<Value>| -> usize {
+        msgs.iter().map(|m| serde_json::to_string(m).map(|s| s.len()).unwrap_or(0)).sum()
+    };
+    if current_total(messages) <= budget {
+        return false;
+    }
+    // 1. Bo anh base64.
+    for m in messages.iter_mut().skip(1) {
+        if strip_images_one(m) {
+            changed = true;
+        }
+    }
+    if current_total(messages) <= budget {
+        return changed;
+    }
+    // 2. Giam output tool cu.
+    for cap in [8000usize, 4000, 2000, 1000, 500] {
+        for m in messages.iter_mut().skip(1) {
+            if truncate_tool_content(m, cap) {
+                changed = true;
+            }
+        }
+        if current_total(messages) <= budget {
+            return changed;
+        }
+    }
+    // 3. Luoc lich su cu: giu system + tom tat + phan duoi vua budget.
+    if messages.len() > 2 {
+        let tail_budget = (budget / 2).max(1000);
+        let mut tail_start = messages.len();
+        let mut tail_size = 0usize;
+        for i in (1..messages.len()).rev() {
+            let sz = serde_json::to_string(&messages[i]).map(|s| s.len()).unwrap_or(0);
+            if tail_size + sz > tail_budget && tail_start < messages.len() {
+                break;
+            }
+            tail_size += sz;
+            tail_start = i;
+        }
+        // Giu lien mach assistant->tool: neu bat dau tai 'tool', lui lai tim assistant truoc.
+        while tail_start > 1 && messages[tail_start].get("role").and_then(|v| v.as_str()) == Some("tool") {
+            tail_start -= 1;
+        }
+        if tail_start > 2 {
+            let summary = format!(
+                "[Hệ thống đã rút gọn {} tin nhắn cũ vì request vượt giới hạn kích thước của meoai. Nội dung cũ được lược bớt; hãy tiếp tục dựa trên các tin nhắn gần đây.]",
+                tail_start - 1
+            );
+            let mut kept: Vec<Value> = Vec::new();
+            kept.push(messages[0].clone());
+            kept.push(json!({"role": "user", "content": summary}));
+            for m in messages.iter().skip(tail_start) {
+                kept.push(m.clone());
+            }
+            *messages = kept;
+            changed = true;
+        }
+        if current_total(messages) <= budget {
+            return changed;
+        }
+    }
+    // 4. Cat phiếu cuoi cho tung message van.
+    for m in messages.iter_mut().skip(1) {
+        if m.get("role").and_then(|v| v.as_str()) == Some("tool") {
+            if truncate_tool_content(m, 200) {
+                changed = true;
+            }
+        }
+    }
+    changed
+}
+
+fn message_body_bytes(messages: &[Value], tools: Option<&Value>, model: &str) -> usize {
+    let mut probe = json!({
+        "model": model,
+        "messages": messages,
+        "stream": false,
+    });
+    if let Some(t) = tools {
+        probe["tools"] = t.clone();
+    }
+    serde_json::to_string(&probe).map(|s| s.len()).unwrap_or(0)
+}
+
 fn message_weight(m: &Value) -> usize {
     let mut n = message_plain_text(m).chars().count();
     if let Some(tc) = m.get("tool_calls") {
@@ -1307,8 +1612,12 @@ fn summarize_history(cfg: &Config, digest: &str) -> String {
 
 // Khi lich su qua dai: giu lai cac luot gan day, tom tat phan cu thanh mot ghi chu ngan.
 fn compact_history(cfg: &Config, history: Vec<Value>, _current_text: &str) -> (Vec<Value>, bool) {
+    let trim_enabled = cfg.enable_context_trim;
+    let pct = if trim_enabled { cfg.context_trim_percent.clamp(20, 95) as usize } else { 100 };
+    let trigger = (HISTORY_CHARS_TRIGGER * pct / 100).max(12_000);
+    let keep_cap = (HISTORY_KEEP_CHARS * pct / 100).max(6_000);
     let total: usize = history.iter().map(message_weight).sum();
-    if total < HISTORY_CHARS_TRIGGER {
+    if !trim_enabled || total < trigger {
         return (history, false);
     }
     let mut suffix = 0usize;
@@ -1316,10 +1625,10 @@ fn compact_history(cfg: &Config, history: Vec<Value>, _current_text: &str) -> (V
     for i in (0..history.len()).rev() {
         suffix += message_weight(&history[i]);
         let is_user = history[i].get("role").and_then(|v| v.as_str()) == Some("user");
-        if is_user && i > 0 && suffix <= HISTORY_KEEP_CHARS {
+        if is_user && i > 0 && suffix <= keep_cap {
             split = Some(i);
         }
-        if suffix > HISTORY_KEEP_CHARS {
+        if suffix > keep_cap {
             break;
         }
     }
@@ -2596,6 +2905,84 @@ fn media_tools() -> Vec<Value> {
 // ---------------------------------------------------------------------------
 
 const MAX_IMAGE_BYTES: u64 = 8_000_000;
+const MAX_ATTACH_IMAGE_BYTES: usize = 2_000_000;
+const MAX_IMAGE_TOTAL_INLINE_BYTES: usize = 4_000_000;
+
+fn compress_image_bytes_for_api(bytes: &[u8], _mime: &str, target: usize) -> Option<(String, String)> {
+    if bytes.len() <= target {
+        return None;
+    }
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos())
+        .unwrap_or(0);
+    let seq = UNDO_SEQ.fetch_add(1, Ordering::SeqCst);
+    let dir = std::env::temp_dir().join("dyllo-img");
+    let _ = fs::create_dir_all(&dir);
+    let src = dir.join(format!("src-{}-{}-{}.bin", std::process::id(), stamp, seq));
+    let dst = dir.join(format!("out-{}-{}-{}.jpg", std::process::id(), stamp, seq));
+    if fs::write(&src, bytes).is_err() {
+        return None;
+    }
+    let script = r#"param([string]$Src,[string]$Dst)
+$ErrorActionPreference = "Stop"
+Add-Type -AssemblyName System.Drawing
+$img = [System.Drawing.Image]::FromFile($Src)
+try {
+  $max = 1280
+  $w = $img.Width; $h = $img.Height
+  if ($w -gt $max -or $h -gt $max) {
+    $r = [Math]::Min($max / $w, $max / $h)
+    $w = [int][Math]::Max(1, [Math]::Round($w * $r))
+    $h = [int][Math]::Max(1, [Math]::Round($h * $r))
+  }
+  $bmp = New-Object System.Drawing.Bitmap $w, $h
+  $g = [System.Drawing.Graphics]::FromImage($bmp)
+  $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+  $g.DrawImage($img, 0, 0, $w, $h)
+  $g.Dispose()
+  $codec = [System.Drawing.Imaging.ImageCodecInfo]::GetImageEncoders() | Where-Object { $_.MimeType -eq "image/jpeg" }
+  $ep = New-Object System.Drawing.Imaging.EncoderParameters 1
+  $ep.Param[0] = New-Object System.Drawing.Imaging.EncoderParameter ([System.Drawing.Imaging.Encoder]::Quality, [long]82)
+  $bmp.Save($Dst, $codec, $ep)
+  $bmp.Dispose()
+} finally {
+  $img.Dispose()
+}
+"#;
+    let script_path = dir.join(format!("ps-{}-{}-{}.ps1", std::process::id(), stamp, seq));
+    if fs::write(&script_path, script).is_err() {
+        let _ = fs::remove_file(&src);
+        return None;
+    }
+    let mut cmd = Command::new("powershell");
+    cmd.args(["-NoProfile", "-NonInteractive", "-ExecutionPolicy", "Bypass", "-File"])
+        .arg(&script_path)
+        .arg("-Src").arg(&src)
+        .arg("-Dst").arg(&dst)
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .stderr(Stdio::null());
+    #[cfg(windows)]
+    {
+        use std::os::windows::process::CommandExt;
+        cmd.creation_flags(0x0800_0000);
+    }
+    let ok = cmd.status().map(|s| s.success()).unwrap_or(false);
+    let _ = fs::remove_file(&src);
+    let _ = fs::remove_file(&script_path);
+    if !ok {
+        let _ = fs::remove_file(&dst);
+        return None;
+    }
+    let out = fs::read(&dst).ok();
+    let _ = fs::remove_file(&dst);
+    let out = out?;
+    if out.len() > target {
+        return None;
+    }
+    Some((format!("data:image/jpeg;base64,{}", b64_encode(&out)), dst.to_string_lossy().to_string()))
+}
 const MAX_ATTACH_TEXT: usize = 60_000;
 const MAX_DOC_ATTACH: usize = 30_000;
 const MAX_ATTACH_TOTAL: usize = 120_000;
@@ -2748,6 +3135,7 @@ fn collect_folder(root: &Path, dir: &Path, depth: usize, lines: &mut Vec<String>
 fn attachment_blocks(attachments: &[Value]) -> (String, Vec<Value>) {
     let mut text = String::new();
     let mut images: Vec<Value> = Vec::new();
+    let mut image_total = 0usize;
     let mut budget = MAX_ATTACH_TOTAL;
     for att in attachments {
         let kind = att.get("kind").and_then(|v| v.as_str()).unwrap_or("text");
@@ -2762,7 +3150,11 @@ fn attachment_blocks(attachments: &[Value]) -> (String, Vec<Value>) {
                     if let Some(mime) = image_mime(p) {
                         if let Ok(bytes) = fs::read(p) {
                             if bytes.len() as u64 <= MAX_IMAGE_BYTES {
-                                data_url = Some(format!("data:{mime};base64,{}", b64_encode(&bytes)));
+                                if let Some((small_url, _)) = compress_image_bytes_for_api(&bytes, mime, MAX_ATTACH_IMAGE_BYTES) {
+                                    data_url = Some(small_url);
+                                } else {
+                                    data_url = Some(format!("data:{mime};base64,{}", b64_encode(&bytes)));
+                                }
                             }
                         }
                     }
@@ -2786,7 +3178,11 @@ fn attachment_blocks(attachments: &[Value]) -> (String, Vec<Value>) {
                             saved_path = p.to_string_lossy().to_string();
                         }
                         if bytes.len() as u64 <= MAX_IMAGE_BYTES {
-                            data_url = Some(format!("data:{mime};base64,{}", b64_encode(&bytes)));
+                            if let Some((small_url, _)) = compress_image_bytes_for_api(&bytes, &mime, MAX_ATTACH_IMAGE_BYTES) {
+                                data_url = Some(small_url);
+                            } else {
+                                data_url = Some(format!("data:{mime};base64,{}", b64_encode(&bytes)));
+                            }
                         }
                     }
                 }
@@ -2795,7 +3191,12 @@ fn attachment_blocks(attachments: &[Value]) -> (String, Vec<Value>) {
                     text.push_str(&format!("Ảnh được lưu tại: {saved_path}\n"));
                 }
                 if let Some(u) = data_url {
-                    images.push(json!({"type": "image_url", "image_url": {"url": u}}));
+                    if image_total + u.len() <= MAX_IMAGE_TOTAL_INLINE_BYTES || images.is_empty() {
+                        image_total += u.len();
+                        images.push(json!({"type": "image_url", "image_url": {"url": u}}));
+                    } else {
+                        text.push_str("(Ảnh quá lớn/tổng ảnh vượt giới hạn gửi API, chỉ giữ đường dẫn ảnh.)\n");
+                    }
                 }
             }
             "folder" => {
@@ -5931,7 +6332,21 @@ fn run_subagent(app: Option<&AppHandle>, state: &AppState, cfg: &Config, root: &
             let sub_res = match chat_completion(None, cfg, &messages, Some(sub_tools.clone())) {
                 Ok(r) => Ok(r),
                 Err(e) => {
-                    if !sub_flattened && has_array_content(&messages) {
+                    let low = e.to_lowercase();
+                    let size_err = low.contains("413") || low.contains("quá lớn") || low.contains("length limit") || low.contains("payload too large");
+                    if size_err && cfg.enable_context_trim {
+                        let limit = if cfg.max_request_body_bytes > 0 { cfg.max_request_body_bytes as usize } else { 1_000_000 };
+                        let target = (limit * 7 / 10).max(200_000);
+                        if compact_messages_to_budget(&mut messages, target) {
+                            chat_completion(None, cfg, &messages, Some(sub_tools.clone()))
+                        } else if !sub_flattened && has_array_content(&messages) {
+                            flatten_images(&mut messages);
+                            sub_flattened = true;
+                            chat_completion(None, cfg, &messages, Some(sub_tools.clone()))
+                        } else {
+                            Err(e)
+                        }
+                    } else if !sub_flattened && has_array_content(&messages) {
                         flatten_images(&mut messages);
                         sub_flattened = true;
                         chat_completion(None, cfg, &messages, Some(sub_tools.clone()))
@@ -6363,6 +6778,8 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
     };
 
     let mut flattened = false;
+    let mut trim_attempts = 0u32;
+    const MAX_TRIM_ATTEMPTS: u32 = 2;
     let mut final_text = String::new();
     let mut had_error = false;
     let mut edited_any = false;
@@ -6376,10 +6793,37 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             emit(app.as_ref(), json!({"type": "stopped"}));
             break 'outer;
         }
+        if cfg.enable_context_trim {
+            let limit = cfg.max_request_body_bytes as usize;
+            let tool_payload = tools(&root);
+            if limit > 0 && message_body_bytes(&messages, Some(&tool_payload), &cfg.model) > limit {
+                let target = (limit as f64 * 0.8) as usize;
+                if compact_messages_to_budget(&mut messages, target) {
+                    trim_attempts += 1;
+                    emit(app.as_ref(), json!({"type": "payload_trimmed", "message": "Đã rút gọn ngữ cảnh/ảnh để tránh giới hạn body của meoai."}));
+                }
+            }
+        }
         let result = match chat_completion(app.as_ref(), &cfg, &messages, Some(tools(&root))) {
             Ok(r) => Ok(r),
             Err(e) => {
-                if !flattened && has_array_content(&messages) {
+                let low = e.to_lowercase();
+                let size_err = low.contains("413") || low.contains("quá lớn") || low.contains("length limit") || low.contains("payload too large");
+                if size_err && trim_attempts < MAX_TRIM_ATTEMPTS {
+                    trim_attempts += 1;
+                    let limit = if cfg.max_request_body_bytes > 0 { cfg.max_request_body_bytes as usize } else { 1_000_000 };
+                    let target = (limit * 6 / 10).max(150_000);
+                    if compact_messages_to_budget(&mut messages, target) {
+                        emit(app.as_ref(), json!({"type": "payload_trimmed", "message": "meoai báo dữ liệu quá lớn (413). Dyllo đã tự cắt bớt lịch sử/ảnh rồi gửi lại."}));
+                        chat_completion(app.as_ref(), &cfg, &messages, Some(tools(&root)))
+                    } else if !flattened && has_array_content(&messages) {
+                        flatten_images(&mut messages);
+                        flattened = true;
+                        chat_completion(app.as_ref(), &cfg, &messages, Some(tools(&root)))
+                    } else {
+                        Err(e)
+                    }
+                } else if !flattened && has_array_content(&messages) {
                     flatten_images(&mut messages);
                     flattened = true;
                     chat_completion(app.as_ref(), &cfg, &messages, Some(tools(&root)))
@@ -6838,11 +7282,30 @@ fn get_settings(state: State<'_, AppState>) -> Value {
         "web_port": cfg.web_port,
         "autostart": autostart_enabled(),
         "max_chat_tokens": cfg.max_chat_tokens,
+        "max_requests_per_minute": cfg.max_requests_per_minute,
+        "max_concurrent_requests": cfg.max_concurrent_requests,
+        "max_requests_per_retry": cfg.max_requests_per_retry,
+        "max_request_body_bytes": cfg.max_request_body_bytes,
+        "enable_context_trim": cfg.enable_context_trim,
+        "context_trim_percent": cfg.context_trim_percent,
     })
 }
 
 #[tauri::command]
-fn save_settings(state: State<'_, AppState>, base_url: String, api_key: String, model: String, reasoning: Option<String>, max_chat_tokens: Option<u64>) -> Result<Value, String> {
+fn save_settings(
+    state: State<'_, AppState>,
+    base_url: String,
+    api_key: String,
+    model: String,
+    reasoning: Option<String>,
+    max_chat_tokens: Option<u64>,
+    max_requests_per_minute: Option<u32>,
+    max_concurrent_requests: Option<u32>,
+    max_requests_per_retry: Option<u32>,
+    max_request_body_bytes: Option<u64>,
+    enable_context_trim: Option<bool>,
+    context_trim_percent: Option<u32>,
+) -> Result<Value, String> {
     let mut cfg = load_config();
     cfg.base_url = if base_url.trim().is_empty() { DEFAULT_BASE_URL.to_string() } else { base_url.trim().trim_end_matches('/').to_string() };
     cfg.api_key = api_key.trim().to_string();
@@ -6853,9 +7316,39 @@ fn save_settings(state: State<'_, AppState>, base_url: String, api_key: String, 
     if let Some(m) = max_chat_tokens {
         cfg.max_chat_tokens = m.min(1_000_000_000);
     }
+    if let Some(v) = max_requests_per_minute {
+        cfg.max_requests_per_minute = v.clamp(1, 2000);
+    }
+    if let Some(v) = max_concurrent_requests {
+        cfg.max_concurrent_requests = v.clamp(1, 64);
+    }
+    if let Some(v) = max_requests_per_retry {
+        cfg.max_requests_per_retry = v.clamp(1, 8);
+    }
+    if let Some(v) = max_request_body_bytes {
+        cfg.max_request_body_bytes = v.clamp(64_000, 50_000_000);
+    }
+    if let Some(v) = enable_context_trim {
+        cfg.enable_context_trim = v;
+    }
+    if let Some(v) = context_trim_percent {
+        cfg.context_trim_percent = v.clamp(20, 95);
+    }
     cfg.root = current_root(&state).to_string_lossy().to_string();
     save_config(&cfg)?;
-    Ok(json!({"base_url": cfg.base_url, "api_key": cfg.api_key, "model": cfg.model, "reasoning": cfg.reasoning, "max_chat_tokens": cfg.max_chat_tokens}))
+    Ok(json!({
+        "base_url": cfg.base_url,
+        "api_key": cfg.api_key,
+        "model": cfg.model,
+        "reasoning": cfg.reasoning,
+        "max_chat_tokens": cfg.max_chat_tokens,
+        "max_requests_per_minute": cfg.max_requests_per_minute,
+        "max_concurrent_requests": cfg.max_concurrent_requests,
+        "max_requests_per_retry": cfg.max_requests_per_retry,
+        "max_request_body_bytes": cfg.max_request_body_bytes,
+        "enable_context_trim": cfg.enable_context_trim,
+        "context_trim_percent": cfg.context_trim_percent
+    }))
 }
 
 #[tauri::command]

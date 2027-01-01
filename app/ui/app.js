@@ -157,7 +157,20 @@ function langFromName(name) {
 /* ------------------------------------------------------------------ */
 /* Trang thai                                                          */
 /* ------------------------------------------------------------------ */
-let settings = { base_url: '', api_key: '', model: '', reasoning: '', root: '', version: '', max_chat_tokens: 0 };
+let settings = { base_url: '', api_key: '', model: '', reasoning: '', root: '', version: '', max_chat_tokens: 0,
+  max_requests_per_minute: 120, max_concurrent_requests: 4, max_requests_per_retry: 4,
+  max_request_body_bytes: 1500000, enable_context_trim: true, context_trim_percent: 70 };
+
+function guardArgs() {
+  return {
+    maxRequestsPerMinute: Number(settings.max_requests_per_minute || 120),
+    maxConcurrentRequests: Number(settings.max_concurrent_requests || 4),
+    maxRequestsPerRetry: Number(settings.max_requests_per_retry || 4),
+    maxRequestBodyBytes: Number(settings.max_request_body_bytes || 1500000),
+    enableContextTrim: settings.enable_context_trim !== false,
+    contextTrimPercent: Number(settings.context_trim_percent || 70),
+  };
+}
 let chats = [];
 let currentChatId = null;
 const runningChats = new Set();
@@ -390,7 +403,7 @@ async function setReasoning(value) {
   settings.reasoning = v;
   renderReasonUi();
   try {
-    await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: settings.model, reasoning: v, maxChatTokens: Number(settings.max_chat_tokens || 0) });
+    await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: settings.model, reasoning: v, maxChatTokens: Number(settings.max_chat_tokens || 0), ...guardArgs() });
   } catch (e) {
     toast(String(e && e.message ? e.message : e), 3200);
   }
@@ -564,6 +577,10 @@ function renderSteps(ex, ei) {
         html += '<div class="tool-run"><span class="spin" style="width:13px;height:13px;border:2px solid rgba(62,139,255,.25);border-top-color:var(--accent-2);border-radius:50%;display:inline-block;animation:spin .7s linear infinite"></span>Đang chạy…</div>';
       }
       html += '</div></div>';
+      return;
+    }
+    if (st.type === 'notice') {
+      html += '<div class="api-notice">' + esc(st.text || '') + '</div>';
       return;
     }
     if (st.type === 'text') {
@@ -1110,7 +1127,7 @@ function toggleModelMenu(force) {
 async function selectModel(name) {
   settings.model = name;
   try {
-    await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: name, reasoning: settings.reasoning || '', maxChatTokens: Number(settings.max_chat_tokens || 0) });
+    await invoke('save_settings', { baseUrl: settings.base_url, apiKey: settings.api_key, model: name, reasoning: settings.reasoning || '', maxChatTokens: Number(settings.max_chat_tokens || 0), ...guardArgs() });
   } catch (e) { toast(String(e)); }
   renderTopbar();
   renderReasonUi();
@@ -1418,6 +1435,18 @@ function fillSettingsForm() {
   $('#set-reason').value = settings.reasoning || '';
   const mt = $('#set-max-tokens');
   if (mt) mt.value = String(Number(settings.max_chat_tokens || 0) || 0);
+  const rpm = $('#set-rpm');
+  if (rpm) rpm.value = String(Number(settings.max_requests_per_minute || 120) || 120);
+  const conc = $('#set-concurrent');
+  if (conc) conc.value = String(Number(settings.max_concurrent_requests || 4) || 4);
+  const ret = $('#set-retries');
+  if (ret) ret.value = String(Number(settings.max_requests_per_retry || 4) || 4);
+  const kb = $('#set-body-kb');
+  if (kb) kb.value = String(Math.round(Number(settings.max_request_body_bytes || 1500000) / 1000) || 1500);
+  const trim = $('#set-trim');
+  if (trim) trim.checked = settings.enable_context_trim !== false;
+  const pct = $('#set-trim-pct');
+  if (pct) pct.value = String(Number(settings.context_trim_percent || 70) || 70);
   const au = $('#set-autostart');
   if (au) au.checked = !!settings.autostart;
   const st = $('#set-status');
@@ -1466,7 +1495,7 @@ async function fetchModelsInSettings() {
   const model = $('#set-model').value.trim();
   const reasoning = $('#set-reason').value;
   try {
-    await invoke('save_settings', { baseUrl, apiKey, model, reasoning, maxChatTokens: Number(settings.max_chat_tokens || 0) });
+    await invoke('save_settings', { baseUrl, apiKey, model, reasoning, maxChatTokens: Number(settings.max_chat_tokens || 0), ...guardArgs() });
     settings.base_url = baseUrl;
     settings.api_key = apiKey;
     settings.model = model;
@@ -1489,15 +1518,31 @@ async function saveSettings() {
   const model = $('#set-model').value.trim();
   const reasoning = $('#set-reason').value;
   const maxTokens = Math.max(0, Math.floor(Number(($('#set-max-tokens') || {}).value || 0) || 0));
+  const rpm = Math.max(1, Math.min(2000, Math.floor(Number(($('#set-rpm') || {}).value || 120) || 120)));
+  const conc = Math.max(1, Math.min(64, Math.floor(Number(($('#set-concurrent') || {}).value || 4) || 4)));
+  const retries = Math.max(1, Math.min(8, Math.floor(Number(($('#set-retries') || {}).value || 4) || 4)));
+  const bodyKb = Math.max(64, Math.min(50000, Math.floor(Number(($('#set-body-kb') || {}).value || 1500) || 1500)));
+  const enableTrim = !!($('#set-trim') && $('#set-trim').checked);
+  const trimPct = Math.max(20, Math.min(95, Math.floor(Number(($('#set-trim-pct') || {}).value || 70) || 70)));
   if (!apiKey) { toast('Nhập API Key trước khi lưu.'); return; }
   if (!model) { toast('Chọn model trước khi lưu.'); return; }
   try {
-    await invoke('save_settings', { baseUrl, apiKey, model, reasoning, maxChatTokens: maxTokens });
+    await invoke('save_settings', {
+      baseUrl, apiKey, model, reasoning, maxChatTokens: maxTokens,
+      maxRequestsPerMinute: rpm, maxConcurrentRequests: conc, maxRequestsPerRetry: retries,
+      maxRequestBodyBytes: bodyKb * 1000, enableContextTrim: enableTrim, contextTrimPercent: trimPct
+    });
     settings.base_url = baseUrl;
     settings.api_key = apiKey;
     settings.model = model;
     settings.reasoning = reasoning;
     settings.max_chat_tokens = maxTokens;
+    settings.max_requests_per_minute = rpm;
+    settings.max_concurrent_requests = conc;
+    settings.max_requests_per_retry = retries;
+    settings.max_request_body_bytes = bodyKb * 1000;
+    settings.enable_context_trim = enableTrim;
+    settings.context_trim_percent = trimPct;
     closeSettings();
     renderTopbar();
     updateComposer();
@@ -2447,6 +2492,13 @@ function handleEvent(ev) {
       break;
     case 'history_compacted':
       if (isActive) toast('Đã nén lịch sử trò chuyện để tiết kiệm token.', 4000);
+      break;
+    case 'payload_trimmed':
+      ex.steps.push({ type: 'notice', text: ev.message || 'Đã rút gọn ngữ cảnh/ảnh để tránh giới hạn body của meoai.' });
+      if (isActive) toast(ev.message || 'Đã rút gọn ngữ cảnh để tránh giới hạn meoai.', 5000);
+      break;
+    case 'api_notice':
+      if (isActive) toast(ev.message || 'Đang chờ để tránh giới hạn tần suất.', 5000);
       break;
     case 'route':
       if (!ev.failed) ex.model = ev.model || '';

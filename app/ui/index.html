@@ -436,6 +436,36 @@
       </div>
     </div>
     <div class="web-box">
+      <div class="web-title">CHỐNG CHẶN &amp; GIỚI HẠN API (MEOAI)</div>
+      <div class="shield-row">
+        <label class="field">
+          <span>Request tối đa mỗi phút (RPM)</span>
+          <input id="set-rpm" type="number" min="1" max="2000" step="1" placeholder="120" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Request đồng thời tối đa</span>
+          <input id="set-concurrent" type="number" min="1" max="64" step="1" placeholder="4" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Số lần thử lại tối đa</span>
+          <input id="set-retries" type="number" min="1" max="8" step="1" placeholder="4" spellcheck="false" autocomplete="off">
+        </label>
+        <label class="field">
+          <span>Kích thước body tối đa (KB)</span>
+          <input id="set-body-kb" type="number" min="64" max="50000" step="10" placeholder="1500" spellcheck="false" autocomplete="off">
+        </label>
+      </div>
+      <label class="upd-check">
+        <input type="checkbox" id="set-trim" checked>
+        <span>Tự rút gọn lịch sử &amp; ảnh khi request quá lớn (tránh HTTP 413)</span>
+      </label>
+      <label class="field">
+        <span>Ngưỡng rút gọn ngữ cảnh (%)</span>
+        <input id="set-trim-pct" type="number" min="20" max="95" step="5" placeholder="70" spellcheck="false" autocomplete="off">
+      </label>
+      <small>Giới hạn tốc độ và số request đồng thời phía app để không tự bắn quá nhiều request lên meoai.top. Khi lịch sử/ảnh vượt kích thước body tối đa, Dyllo tự bỏ ảnh cũ, rút gọn output công cụ và nén lịch sử trước khi gửi. Khi meoai trả 413 hoặc 429, app tự chờ theo backoff (tôn trọng <b>Retry-After</b>) rồi thử lại thay vì dừng ngay. Mặc định an toàn: 120 RPM, 4 đồng thời, 4 lần thử lại, 1500 KB, rút gọn 70%.</small>
+    </div>
+    <div class="web-box">
       <div class="web-title">CHI PHÍ &amp; GIỚI HẠN TOKEN</div>
       <label class="field">
         <span>Giới hạn token mỗi phiên (0 = không giới hạn)</span>

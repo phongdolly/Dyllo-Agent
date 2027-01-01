@@ -14,6 +14,7 @@ Dyllo Agent có thể:
 - Sửa mã xong thì tự xem lại thay đổi (`review_changes`), tự chạy kiểm tra (`run_checks`: build, kiểm kiểu, lint hoặc test) và thử lại khi kiểm tra lỗi
 - Luật tự động trước hoặc sau mỗi thao tác, đọc từ tệp cấu hình `rules.json` (xem mục “Luật tự động” bên dưới); thêm, sửa, bật/tắt, xoá và **thử luật** ngay trong **Cài đặt**
 - Bảo mật: API Key được mã hoá bằng Windows DPAPI; lệnh shell nguy hiểm luôn bị chặn; lệnh rủi ro hoặc chạm đường dẫn ngoài dự án luôn hỏi lại (kể cả khi bật Tự chạy lệnh)
+- Chống bị meoai chặn: giới hạn tốc độ (RPM) và số request đồng thời phía app; tự rút gọn lịch sử/ảnh/nén output công cụ khi body vượt giới hạn; tự chờ backoff (tôn trọng `Retry-After`) và thử lại khi gặp HTTP 413/429/block tạm thời; nén ảnh đính kèm lớn trước khi gửi
 - Nhiều cuộc trò chuyện chạy song song, mỗi cuộc có nút dừng riêng và báo khi xong
 - Đọc luồng chat khác: `list_chats` để xem danh sách, `read_chat` để đọc nội dung một cuộc trò chuyện đã lưu
 - Tạo tài liệu: Word `.docx` (`create_document`), Excel `.xlsx` (`create_spreadsheet`), PDF (`create_pdf`) và slide PowerPoint `.pptx` (`create_slides`), có khung xem trước ngay trong app
@@ -77,6 +78,7 @@ meoai.top không có API tạo ảnh, nên công cụ `create_image` dùng dịc
 
 - App lấy bảng giá model từ `GET /models` của máy chủ API (USD trên 1 triệu token vào/ra) rồi ước tính chi phí từng lượt theo token thực tế. Dưới mỗi câu trả lời hiện token vào/ra và chi phí ước tính; thẻ **TOKEN ĐÃ DÙNG** ở thanh bên hiện tổng của cả cuộc trò chuyện kèm chi phí.
 - **Cài đặt → CHI PHÍ & GIỚI HẠN TOKEN**: đặt **Giới hạn token mỗi phiên** (`max_chat_tokens`, 0 = không giới hạn). Khi tổng token vào + ra của cuộc trò chuyện đạt giới hạn, app báo và không gửi tin nhắn mới cho tới khi bạn tăng giới hạn hoặc mở cuộc trò chuyện mới.
+- **Cài đặt → CHỐNG CHẶN & GIỚI HẠN API (MEOAI)**: đặt `max_requests_per_minute` (mặc định 120 RPM), `max_concurrent_requests` (4), `max_requests_per_retry` (4), `max_request_body_bytes` (1.500.000 byte ≈ 1500 KB), bật/tắt tự rút gọn (`enable_context_trim`) và `context_trim_percent` (70%). Khi bật, trước mỗi lượt gửi lên meoai app kiểm tra kích thước body JSON; nếu vượt giới hạn hoặc meoai trả HTTP 413, app tự bỏ ảnh base64 cũ, rút gọn output công cụ, nén lịch sử rồi thử lại. Gặp HTTP 429 hoặc 403 (block tạm thời), app tự chờ theo backoff có jitter (tôn trọng header `Retry-After`) rồi thử lại. Ảnh đính kèm lớn hơn 2 MB được nén tự động trước khi gửi.
 - Nếu máy chủ API không trả bảng giá cho model đang dùng, app chỉ hiện số token, không hiện chi phí.
 
 ## Xem trước trang web (tab WEB)
@@ -210,7 +212,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.21.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.22.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -313,7 +315,7 @@ Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
 - App dùng thêm dịch vụ ảnh miễn phí Pollinations khi tạo ảnh (chỉ gửi câu lệnh mô tả ảnh tới `image.pollinations.ai`)
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.21.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.22.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 
