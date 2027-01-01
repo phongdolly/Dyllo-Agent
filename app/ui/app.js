@@ -60,6 +60,11 @@ const TOOL_META = {
   read_chat: { label: 'Đọc chat khác', cls: 'i-purple', icon: SVG.fileText },
   run_checks: { label: 'Chạy kiểm tra', cls: 'i-green', icon: SVG.check },
   review_changes: { label: 'Xem lại thay đổi', cls: 'i-blue', icon: SVG.fileText },
+  git_status: { label: 'Trạng thái Git', cls: 'i-blue', icon: SVG.data },
+  git_diff: { label: 'Xem diff Git', cls: 'i-amber', icon: SVG.replace },
+  git_branch: { label: 'Nhánh Git', cls: 'i-purple', icon: SVG.folder },
+  git_commit: { label: 'Git commit', cls: 'i-green', icon: SVG.check },
+  git_create_pr: { label: 'Tạo Pull Request', cls: 'i-cyan', icon: SVG.globe },
   run_command: { label: 'Chạy lệnh', cls: 'i-pink', icon: SVG.run },
   web_search: { label: 'Tìm kiếm web', cls: 'i-cyan', icon: SVG.globe },
   fetch_url: { label: 'Đọc trang web', cls: 'i-cyan', icon: SVG.globe },
@@ -159,7 +164,7 @@ function langFromName(name) {
 /* ------------------------------------------------------------------ */
 let settings = { base_url: '', api_key: '', model: '', reasoning: '', root: '', version: '', max_chat_tokens: 0,
   max_requests_per_minute: 120, max_concurrent_requests: 4, max_requests_per_retry: 4,
-  max_request_body_bytes: 1500000, enable_context_trim: true, context_trim_percent: 70 };
+  max_request_body_bytes: 1500000, enable_context_trim: true, context_trim_percent: 70, approve_file_changes: false };
 
 function guardArgs() {
   return {
@@ -169,6 +174,7 @@ function guardArgs() {
     maxRequestBodyBytes: Number(settings.max_request_body_bytes || 1500000),
     enableContextTrim: settings.enable_context_trim !== false,
     contextTrimPercent: Number(settings.context_trim_percent || 70),
+    approveFileChanges: !!settings.approve_file_changes,
   };
 }
 let chats = [];
@@ -183,6 +189,9 @@ let treeCache = new Map();
 let treeSeq = 0;
 let previewPath = null;
 let previewContent = '';
+let previewMode = 'file';
+let previewRunId = '';
+let okConfirmPending = false;
 let contextChatId = null;
 let confirmOpen = false;
 let attachments = [];
@@ -366,7 +375,67 @@ function renderTopbar() {
   $('#top-title').textContent = chat ? chat.title : 'Cuộc trò chuyện mới';
   $('#model-name').textContent = settings.model === 'auto' ? 'Tự động (router)' : (settings.model || 'Chưa chọn model');
   renderReasonUi();
+  renderWorktreeUi();
   $('#btn-toggle-panel').classList.toggle('on', ui.panel);
+}
+
+function renderWorktreeUi() {
+  const btn = $('#btn-worktree');
+  const label = $('#btn-worktree-label');
+  if (!btn || !label) return;
+  const chat = currentChat();
+  const wt = chat && chat.worktree;
+  btn.classList.toggle('worktree-on', !!(wt && wt.branch));
+  label.textContent = (wt && wt.branch) ? ('Nhánh: ' + wt.branch) : 'Nhánh riêng';
+  btn.title = (wt && wt.branch)
+    ? ('Đang làm trên nhánh Git riêng ' + wt.branch + ' — bấm để gộp hoặc bỏ nhánh')
+    : 'Tách nhánh Git riêng (git worktree) cho cuộc trò chuyện này';
+}
+
+async function onWorktreeClick() {
+  const chat = currentChat();
+  if (!chat) { toast('Hãy nhắn tin để tạo cuộc trò chuyện rồi mới tách nhánh riêng.', 4000); return; }
+  if (isChatRunning(chat.id)) { toast('Đợi cuộc trò chuyện chạy xong rồi mới đổi nhánh.'); return; }
+  if (chat.worktree && chat.worktree.branch) {
+    const ok = await askConfirm(
+      'Gộp nhánh riêng ' + chat.worktree.branch + '?',
+      'Bấm “Gộp” để gộp thay đổi vào nhánh chính của dự án (tự commit thay đổi trong nhánh riêng trước nếu còn). Bấm “Huỷ” nếu muốn giữ nguyên nhánh riêng.',
+      'Gộp về nhánh chính'
+    );
+    if (ok) {
+      try {
+        const res = await invoke('worktree_merge', { chatId: chat.id });
+        const origin = chat.originRoot || chat.root || settings.root;
+        chat.root = origin;
+        delete chat.worktree;
+        delete chat.originRoot;
+        try { settings.root = await invoke('set_root', { path: origin }); } catch (e) {}
+        treeCache.clear(); treeExpanded.clear(); previewPath = null; previewMode = 'file';
+        saveChats();
+        renderAll();
+        toast((res && res.message) || 'Đã gộp nhánh riêng.', 5000);
+      } catch (err) {
+        toast(String(err && err.message ? err.message : err), 6000);
+      }
+    }
+    return;
+  }
+  try {
+    const origin = chat.originRoot || chat.root || settings.root;
+    const res = await invoke('worktree_create', { chatId: chat.id, repo: origin });
+    if (res && res.path) {
+      chat.originRoot = origin;
+      chat.root = res.path;
+      chat.worktree = { branch: res.branch, path: res.path, repo: res.repo };
+      try { settings.root = await invoke('set_root', { path: res.path }); } catch (e) {}
+      treeCache.clear(); treeExpanded.clear(); previewPath = null; previewMode = 'file';
+      saveChats();
+      renderAll();
+      toast('Đã tạo nhánh riêng ' + res.branch + '. Mọi thay đổi trong chat này nằm trên nhánh đó; bấm nút nhánh để gộp về chính.', 6000);
+    }
+  } catch (err) {
+    toast(String(err && err.message ? err.message : err), 6000);
+  }
 }
 
 function renderReasonUi() {
@@ -432,7 +501,7 @@ function renderSidebar() {
   // Moi thu muc lam viec la mot du an. Hien tat ca du an va cuoc tro chuyen.
   const groups = new Map();
   for (const c of chats) {
-    const r = c.root || '';
+    const r = c.originRoot || c.root || '';
     if (!groups.has(r)) groups.set(r, { all: [], items: [] });
     const g = groups.get(r);
     g.all.push(c);
@@ -498,6 +567,10 @@ function argSummary(name, args) {
   if (name === 'read_background_output') return String(args.id || '') + (args.wait_seconds ? ' · chờ ' + args.wait_seconds + 's' : '');
   if (name === 'stop_background_command') return String(args.id || '');
   if (name === 'list_dir') return String(args.path || '.');
+  if (name === 'git_diff') return String(args.path || 'toàn repo');
+  if (name === 'git_branch') return args.name ? String(args.name) : '(liệt kê)';
+  if (name === 'git_commit') return String(args.message || '').slice(0, 80);
+  if (name === 'git_create_pr') return String(args.title || '').slice(0, 80);
   if (name === 'read_file') {
     const a = args.start_line ? ':' + args.start_line : '';
     return String(args.path || '') + a;
@@ -799,7 +872,7 @@ function renderChanges() {
   const changes = (chat && chat.changes) || [];
   const body = $('#panel-body');
   if (!changes.length) {
-    body.innerHTML = '<div class="changes-empty">Chưa có thay đổi nào.<br>Khi Dyllo Agent ghi hoặc sửa tệp, tệp sẽ hiện ở đây.</div>';
+    body.innerHTML = '<div class="changes-empty">Chưa có thay đổi nào.<br>Khi Dyllo Agent ghi hoặc sửa tệp, tệp sẽ hiện ở đây. Bấm vào tệp để xem diff đỏ/xanh.</div>';
     return;
   }
   const add = changes.reduce((a, c) => a + (c.added || 0), 0);
@@ -811,11 +884,15 @@ function renderChanges() {
     const parts = c.path.split('/');
     const name = parts.pop();
     const dir = parts.length ? '<small> · ' + esc(parts.join('/')) + '</small>' : '';
-    html += '<button class="change-row" type="button" data-file="' + esc(c.path) + '" title="' + esc(c.path) + '">' +
+    html += '<div class="change-row" data-file="' + esc(c.path) + '" data-run="' + esc(c.runId || '') + '" title="' + esc(c.path) + '">' +
       '<span class="fi ' + fi.cls + '">' + fi.svg + '</span>' +
       '<span class="cpath">' + esc(name) + dir + '</span>' +
       '<span class="plus">+' + (c.added || 0) + '</span>' +
-      '<span class="minus">−' + (c.removed || 0) + '</span></button>';
+      '<span class="minus">−' + (c.removed || 0) + '</span>' +
+      '<span class="chg-actions">' +
+      '<button class="chg-btn ok" type="button" data-chg-accept="' + esc(c.path) + '" title="Chấp nhận thay đổi tệp này">✓</button>' +
+      '<button class="chg-btn no" type="button" data-chg-reject="' + esc(c.path) + '" data-run="' + esc(c.runId || '') + '" title="Từ chối: khôi phục tệp về trước khi sửa">✕</button>' +
+      '</span></div>';
   }
   body.innerHTML = html;
 }
@@ -830,6 +907,78 @@ const IMAGE_EXTS = ['png', 'jpg', 'jpeg', 'webp', 'gif', 'bmp'];
 function isImagePath(path) {
   const i = String(path || '').lastIndexOf('.');
   return i > 0 && IMAGE_EXTS.includes(String(path).slice(i + 1).toLowerCase());
+}
+
+function renderDiffLinesHtml(lines) {
+  let h = '';
+  for (const ln of (Array.isArray(lines) ? lines : [])) {
+    const t = ln.t || 'ctx';
+    if (t === 'hunk') {
+      h += '<div class="diff-line hunk"><span class="dsign"></span><span class="dtext">' + esc(ln.text || '') + '</span></div>';
+      continue;
+    }
+    const oldNo = (ln.old != null) ? String(ln.old) : '';
+    const newNo = (ln.new != null) ? String(ln.new) : '';
+    const sign = t === 'add' ? '+ ' : (t === 'del' ? '- ' : '  ');
+    const lineNo = t === 'add' ? newNo : oldNo;
+    h += '<div class="diff-line ' + esc(t) + '">' +
+      '<span class="dno">' + esc(lineNo) + '</span>' +
+      '<span class="dsign">' + esc(sign.trim()) + '</span>' +
+      '<span class="dtext">' + esc(ln.text || '') + '</span></div>';
+  }
+  return h;
+}
+
+async function renderDiffPreview() {
+  const body = $('#panel-body');
+  const path = previewPath;
+  const runId = previewRunId || '';
+  body.innerHTML = '<div class="preview"><div class="preview-head">' +
+    '<button class="icon-btn sm" type="button" data-act="back-changes" title="Quay lại danh sách thay đổi">' + SVG.back + '</button>' +
+    '<span class="pname" title="' + esc(path) + '">' + esc(path) + '</span>' +
+    '<button class="mini-btn" type="button" data-act="open-full-preview" title="Xem nội dung tệp đầy đủ">Xem tệp</button>' +
+    '</div><div class="preview-meta">Đang tải diff…</div></div>';
+  let d;
+  try {
+    d = await invoke('get_file_diff', { path, runId: runId || null });
+  } catch (e) {
+    const meta = body.querySelector('.preview-meta');
+    if (meta) meta.textContent = String(e && e.message ? e.message : e);
+    return;
+  }
+  if (previewPath !== path || previewMode !== 'diff') return;
+  const lines = (d && Array.isArray(d.lines)) ? d.lines : [];
+  const metaText = (d && d.found)
+    ? ('Diff đỏ/xanh · +' + (d.added || 0) + ' −' + (d.removed || 0) + (d.is_new ? ' · tệp mới' : '') + (d.is_deleted ? ' · đã xoá' : '') + (d.truncated ? ' · đã rút gọn' : ''))
+    : ((d && d.message) || 'Không có diff cho tệp này.');
+  let html = '<div class="preview"><div class="preview-head">' +
+    '<button class="icon-btn sm" type="button" data-act="back-changes" title="Quay lại danh sách thay đổi">' + SVG.back + '</button>' +
+    '<span class="pname" title="' + esc(path) + '">' + esc(path) + '</span>' +
+    '<span class="diff-head-actions">' +
+    '<button class="mini-btn" type="button" data-chg-accept="' + esc(path) + '" title="Chấp nhận thay đổi tệp này">✓ Chấp nhận</button>' +
+    '<button class="mini-btn danger" type="button" data-chg-reject="' + esc(path) + '" data-run="' + esc(runId) + '" title="Khôi phục tệp về trước khi sửa">✕ Từ chối</button>' +
+    '<button class="mini-btn" type="button" data-act="open-full-preview" title="Xem nội dung tệp đầy đủ">Xem tệp</button>' +
+    '</span></div>' +
+    '<div class="preview-meta">' + esc(metaText) + '</div>';
+  if (lines.length) {
+    html += '<div class="diff-pane">' + renderDiffLinesHtml(lines) + '</div>';
+  } else {
+    html += '<div class="changes-empty">' + esc(metaText) + '<br>Tệp có thể chưa được Dyllo sửa trong phiên có lưu bản sao hoàn tác.</div>';
+  }
+  html += '</div>';
+  body.innerHTML = html;
+}
+
+function openDiffPreview(path, runId) {
+  previewPath = path;
+  previewMode = 'diff';
+  previewRunId = runId || '';
+  ui.panel = true;
+  if (ui.tab !== 'changes') ui.tab = 'changes';
+  $('#app').classList.remove('panel-collapsed');
+  saveUi();
+  renderTopbar();
+  renderPanel();
 }
 
 async function renderPreview() {
@@ -1040,7 +1189,8 @@ function renderPanel() {
   } else {
     stopLivePoll();
     if (ui.tab === 'changes') {
-      renderChanges();
+      if (previewPath && previewMode === 'diff') renderDiffPreview();
+      else renderChanges();
     } else if (previewPath) {
       renderPreview();
     } else {
@@ -1060,6 +1210,7 @@ function showChangesTab() {
   ui.panel = true;
   ui.tab = 'changes';
   previewPath = null;
+  previewMode = 'file';
   $('#app').classList.remove('panel-collapsed');
   saveUi();
   renderTopbar();
@@ -1068,6 +1219,7 @@ function showChangesTab() {
 
 function openPreview(path) {
   previewPath = path;
+  previewMode = 'file';
   ui.tab = 'files';
   if (!ui.panel) {
     ui.panel = true;
@@ -1139,7 +1291,19 @@ async function selectModel(name) {
 /* ------------------------------------------------------------------ */
 /* Hop thoai                                                           */
 /* ------------------------------------------------------------------ */
-function showConfirm(command, reason, chatLabel) {
+async function handleFileDiffClick(file, runId) {
+  if (!file || !/^[a-zA-Z0-9_.\-\/]+$/.test(file)) { toast('Đường dẫn không hợp lệ.'); return; }
+  openDiffPreview(file, runId || '');
+}
+
+function renderConfirmDiffHtml(diff) {
+  if (!diff || typeof diff !== 'object') return '';
+  const lines = Array.isArray(diff.lines) ? diff.lines : [];
+  if (!lines.length) return '';
+  return renderDiffLinesHtml(lines);
+}
+
+function showConfirm(command, reason, chatLabel, diff) {
   confirmOpen = true;
   $('#confirm-cmd').textContent = command;
   const r = $('#confirm-reason');
@@ -1153,10 +1317,26 @@ function showConfirm(command, reason, chatLabel) {
     c.classList.toggle('hidden', !chatLabel);
   }
   $('#confirm-overlay').classList.remove('hidden');
+  const dbox = $('#confirm-diff');
+  if (dbox) {
+    const html = renderConfirmDiffHtml(diff);
+    if (html) {
+      dbox.innerHTML = html;
+      dbox.classList.remove('hidden');
+    } else {
+      dbox.innerHTML = '';
+      dbox.classList.add('hidden');
+    }
+  }
 }
 function hideConfirm() {
   confirmOpen = false;
   $('#confirm-overlay').classList.add('hidden');
+  const dbox = $('#confirm-diff');
+  if (dbox) {
+    dbox.innerHTML = '';
+    dbox.classList.add('hidden');
+  }
 }
 
 function showAsk(question, options, chatLabel) {
@@ -1199,7 +1379,7 @@ function showNextPrompt() {
   const label = chat ? (chat.title || 'Cuộc trò chuyện') : '';
   if (p.type === 'confirm') {
     pendingConfirm = p;
-    showConfirm(p.command, p.reason, label);
+    showConfirm(p.command, p.reason, label, p.diff);
   } else {
     pendingAsk = p;
     showAsk(p.question, p.options, label);
@@ -1447,6 +1627,8 @@ function fillSettingsForm() {
   if (trim) trim.checked = settings.enable_context_trim !== false;
   const pct = $('#set-trim-pct');
   if (pct) pct.value = String(Number(settings.context_trim_percent || 70) || 70);
+  const apv = $('#set-approve-files');
+  if (apv) apv.checked = !!settings.approve_file_changes;
   const au = $('#set-autostart');
   if (au) au.checked = !!settings.autostart;
   const st = $('#set-status');
@@ -1524,13 +1706,15 @@ async function saveSettings() {
   const bodyKb = Math.max(64, Math.min(50000, Math.floor(Number(($('#set-body-kb') || {}).value || 1500) || 1500)));
   const enableTrim = !!($('#set-trim') && $('#set-trim').checked);
   const trimPct = Math.max(20, Math.min(95, Math.floor(Number(($('#set-trim-pct') || {}).value || 70) || 70)));
+  const approveFiles = !!($('#set-approve-files') && $('#set-approve-files').checked);
   if (!apiKey) { toast('Nhập API Key trước khi lưu.'); return; }
   if (!model) { toast('Chọn model trước khi lưu.'); return; }
   try {
     await invoke('save_settings', {
       baseUrl, apiKey, model, reasoning, maxChatTokens: maxTokens,
       maxRequestsPerMinute: rpm, maxConcurrentRequests: conc, maxRequestsPerRetry: retries,
-      maxRequestBodyBytes: bodyKb * 1000, enableContextTrim: enableTrim, contextTrimPercent: trimPct
+      maxRequestBodyBytes: bodyKb * 1000, enableContextTrim: enableTrim, contextTrimPercent: trimPct,
+      approveFileChanges: approveFiles
     });
     settings.base_url = baseUrl;
     settings.api_key = apiKey;
@@ -1543,6 +1727,7 @@ async function saveSettings() {
     settings.max_request_body_bytes = bodyKb * 1000;
     settings.enable_context_trim = enableTrim;
     settings.context_trim_percent = trimPct;
+    settings.approve_file_changes = approveFiles;
     closeSettings();
     renderTopbar();
     updateComposer();
@@ -2174,16 +2359,38 @@ async function testCurrentRule() {
 function newChat() {
   currentChatId = null;
   previewPath = null;
+  previewMode = 'file';
   attachments = [];
   renderAttachments();
   renderAll();
+  renderWorktreeUi();
   $('#input').focus();
 }
 
 async function openChat(id) {
   const chat = chats.find((c) => c.id === id);
   if (!chat) return;
-  if (chat.root && chat.root !== settings.root) {
+  const rootForChat = chat.root || '';
+  if (rootForChat && rootForChat !== (settings.root || '')) {
+    if (!chat.originRoot) {
+      try {
+        const st0 = await invoke('git_repo_status', { path: rootForChat });
+        if (chat.worktree && (!st0 || !st0.is_repo)) {
+          // worktree da bi xoa: tao lai tu repo goc neu con.
+          const origin = chat.worktree.repo || rootForChat;
+          const wt = await invoke('worktree_create', { chatId: chat.id, repo: origin });
+          if (wt && wt.path) {
+            chat.root = wt.path;
+            chat.worktree = { branch: wt.branch, path: wt.path, repo: wt.repo };
+            saveChats();
+          }
+        } else if (chat.worktree && st0 && st0.is_repo && !chat.originRoot) {
+          // chat co worktree nhung thieu originRoot -> lay repo goc tu worktree metadata.
+          chat.originRoot = (st0.root || chat.worktree.repo || rootForChat);
+          saveChats();
+        }
+      } catch (e) {}
+    }
     try {
       settings.root = await invoke('set_root', { path: chat.root });
       treeCache.clear();
@@ -2196,11 +2403,13 @@ async function openChat(id) {
   currentChatId = id;
   activeChatId = id;
   previewPath = null;
+  previewMode = 'file';
   attachments = [];
   renderAttachments();
   toggleModelMenu(false);
   toggleAttachMenu(false);
   renderAll();
+  renderWorktreeUi();
 }
 
 async function openProject(root) {
@@ -2214,12 +2423,14 @@ async function openProject(root) {
     treeCache.clear();
     treeExpanded.clear();
     previewPath = null;
+    previewMode = 'file';
     attachments = [];
     renderAttachments();
     currentChatId = null;
     toggleModelMenu(false);
     toggleAttachMenu(false);
     renderAll();
+    renderWorktreeUi();
     $('#input').focus();
   } catch (e) {
     toast(String(e && e.message ? e.message : e), 3200);
@@ -2235,12 +2446,14 @@ async function pickWorkspace() {
     treeCache.clear();
     treeExpanded.clear();
     previewPath = null;
+    previewMode = 'file';
     attachments = [];
     renderAttachments();
     // Doi thu muc thi khong giu cuoc tro chuyen cua thu muc cu.
     const cur = currentChat();
     if (cur && (cur.root || '') !== root) currentChatId = null;
     renderAll();
+    renderWorktreeUi();
     toast('Thư mục làm việc: ' + basename(root));
   } catch (e) {
     toast(String(e && e.message ? e.message : e), 3200);
@@ -2372,7 +2585,7 @@ function notifyChatDone(chat, ex) {
 function handleEvent(ev) {
   if (!ev || !ev.type) return;
   if (ev.type === 'confirm_request') {
-    enqueuePrompt({ type: 'confirm', command: ev.command || '', reason: ev.reason || '', chatId: ev.chat_id || '', requestId: ev.request_id });
+    enqueuePrompt({ type: 'confirm', command: ev.command || '', reason: ev.reason || '', chatId: ev.chat_id || '', requestId: ev.request_id, diff: ev.diff || null });
     return;
   }
   if (ev.type === 'ask_request') {
@@ -2467,10 +2680,10 @@ function handleEvent(ev) {
       chat.changes = chat.changes || [];
       const old = chat.changes.find((c) => c.path === ev.path);
       if (old) {
-        old.added += ev.added || 0;
-        old.removed += ev.removed || 0;
+        old.added = (old.added || 0) + (ev.added || 0);
+        old.removed = (old.removed || 0) + (ev.removed || 0);
       } else {
-        chat.changes.push({ path: ev.path, added: ev.added || 0, removed: ev.removed || 0 });
+        chat.changes.push({ path: ev.path, added: ev.added || 0, removed: ev.removed || 0, runId: ex.undoId || '' });
       }
       if (isActive) refreshPanelSoon();
       break;
@@ -2487,9 +2700,17 @@ function handleEvent(ev) {
     case 'tree_changed':
       if (isActive) refreshPanelSoon();
       break;
-    case 'undo_ready':
+    case 'undo_ready': {
       ex.undoId = ev.id || '';
+      if (chat.changes && Array.isArray(ev.files)) {
+        const set = new Set(ev.files);
+        for (const c of chat.changes) {
+          if (set.has(c.path)) c.runId = ex.undoId;
+        }
+        saveChats();
+      }
       break;
+    }
     case 'history_compacted':
       if (isActive) toast('Đã nén lịch sử trò chuyện để tiết kiệm token.', 4000);
       break;
@@ -2758,6 +2979,9 @@ function bindUi() {
       const ok = await askConfirm('Xoá cuộc trò chuyện?', '“' + (chat.title || 'Cuộc trò chuyện') + '” sẽ bị xoá khỏi lịch sử. Bạn không thể hoàn tác.', 'Xoá');
       if (ok) {
         if (isChatRunning(chat.id)) { stopChat(chat.id); runningChats.delete(chat.id); }
+        if (chat.worktree) {
+          try { await invoke('worktree_discard', { chatId: chat.id }); } catch (e) {}
+        }
         chats = chats.filter((c) => c.id !== chat.id);
         if (currentChatId === chat.id) { currentChatId = null; activeChatId = null; previewPath = null; }
         saveChats();
@@ -2774,6 +2998,8 @@ function bindUi() {
 
   /* Thanh tren */
   $('#btn-toggle-sb').onclick = toggleSidebar;
+  const wtBtn = $('#btn-worktree');
+  if (wtBtn) wtBtn.onclick = onWorktreeClick;
   $('#btn-toggle-panel').onclick = () => {
     ui.panel = !ui.panel;
     $('#app').classList.toggle('panel-collapsed', !ui.panel);
@@ -2900,6 +3126,7 @@ function bindUi() {
         const done = new Set([].concat(res && res.restored ? res.restored : [], res && res.removed ? res.removed : []));
         ch.changes = (ch.changes || []).filter((c) => !done.has(c.path));
         previewPath = null;
+        previewMode = 'file';
         treeCache.clear();
         saveChats();
         renderMessages();
@@ -2916,6 +3143,53 @@ function bindUi() {
 
   /* Bang ben phai */
   $('#panel-body').onclick = async (e) => {
+    const chgAccept = e.target.closest('[data-chg-accept]');
+    if (chgAccept) {
+      e.stopPropagation();
+      const p = chgAccept.dataset.chgAccept;
+      const ch = currentChat();
+      if (ch && ch.changes) {
+        ch.changes = ch.changes.filter((c) => c.path !== p);
+        saveChats();
+        if (previewPath === p && previewMode === 'diff') { previewPath = null; previewMode = 'file'; }
+        renderPanel();
+        toast('Đã chấp nhận thay đổi tệp.');
+      }
+      return;
+    }
+    const chgReject = e.target.closest('[data-chg-reject]');
+    if (chgReject) {
+      e.stopPropagation();
+      const p = chgReject.dataset.chgReject;
+      const run = chgReject.dataset.run || '';
+      const ok = await askConfirm('Từ chối thay đổi tệp?', 'Tệp “' + p + '” sẽ được khôi phục về trạng thái trước khi Dyllo sửa (hoặc xoá nếu là tệp mới tạo). Bạn có thể thực hiện lại sau.', 'Khôi phục');
+      if (!ok) return;
+      try {
+        const res = await invoke('revert_file_change', { runId: run || null, path: p });
+        const ch = currentChat();
+        if (ch && ch.changes) ch.changes = ch.changes.filter((c) => c.path !== p);
+        if (previewPath === p && previewMode === 'diff') { previewPath = null; previewMode = 'file'; }
+        treeCache.clear();
+        saveChats();
+        renderPanel();
+        toast(res && res.removed ? 'Đã xoá tệp mới tạo và từ chối thay đổi.' : 'Đã khôi phục tệp về trạng thái trước khi sửa.');
+      } catch (err) {
+        toast(String(err && err.message ? err.message : err), 4500);
+      }
+      return;
+    }
+    const backChg = e.target.closest('[data-act="back-changes"]');
+    if (backChg) {
+      previewPath = null;
+      previewMode = 'file';
+      renderPanel();
+      return;
+    }
+    const openFull = e.target.closest('[data-act="open-full-preview"]');
+    if (openFull) {
+      if (previewPath) openPreview(previewPath);
+      return;
+    }
     const dirBtn = e.target.closest('[data-dir]');
     if (dirBtn) {
       const p = dirBtn.dataset.dir;
@@ -2925,9 +3199,16 @@ function bindUi() {
       return;
     }
     const fileBtn = e.target.closest('[data-file]');
-    if (fileBtn) { openPreview(fileBtn.dataset.file); return; }
+    if (fileBtn) {
+      if (fileBtn.classList.contains('change-row')) {
+        handleFileDiffClick(fileBtn.dataset.file, fileBtn.dataset.run || '');
+      } else {
+        openPreview(fileBtn.dataset.file);
+      }
+      return;
+    }
     const back = e.target.closest('[data-act="back-preview"]');
-    if (back) { previewPath = null; renderPanel(); return; }
+    if (back) { previewPath = null; previewMode = 'file'; renderPanel(); return; }
     const copyP = e.target.closest('[data-act="copy-preview"]');
     if (copyP) {
       const ok = await copyText(previewContent);

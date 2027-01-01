@@ -655,6 +655,27 @@ svg.gear { stroke-width: 1.8; }
 .modal-head { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
 .modal-actions { display: flex; justify-content: flex-end; gap: 9px; margin-top: 4px; }
 .confirm-cmd { font-family: var(--mono); font-size: 12px; line-height: 1.55; background: #070d18; border: 1px solid var(--line); border-radius: 10px; padding: 11px 13px; color: #e2eaf7; white-space: pre-wrap; word-break: break-word; max-height: 200px; overflow: auto; user-select: text; }
+.confirm-diff { border: 1px solid var(--line); border-radius: 10px; background: #070d18; max-height: 300px; overflow: auto; padding: 6px 0; font-family: var(--mono); font-size: 11.5px; line-height: 1.55; }
+.diff-pane { border: 1px solid var(--line); border-radius: 11px; background: #070d18; overflow: auto; flex: 1; font-family: var(--mono); font-size: 11.5px; line-height: 1.55; padding: 4px 0; }
+.diff-line { display: flex; align-items: flex-start; white-space: pre-wrap; word-break: break-word; padding: 0 8px; }
+.diff-line .dno { width: 34px; flex: none; text-align: right; color: var(--text-3); user-select: none; padding-right: 6px; font-size: 10.5px; }
+.diff-line .dsign { width: 14px; flex: none; user-select: none; }
+.diff-line .dtext { flex: 1; min-width: 0; }
+.diff-line.add { background: rgba(74, 222, 128, 0.12); color: #86efac; }
+.diff-line.add .dsign { color: var(--green); }
+.diff-line.del { background: rgba(248, 113, 113, 0.12); color: #fca5a5; }
+.diff-line.del .dsign { color: var(--red); }
+.diff-line.hunk { color: var(--text-3); font-style: italic; padding: 3px 10px; background: rgba(255,255,255,.02); }
+.diff-line.ctx { color: var(--text-2); }
+.change-row .chg-actions { display: flex; align-items: center; gap: 3px; flex: none; }
+.change-row .chg-btn { width: 22px; height: 22px; border-radius: 6px; display: inline-grid; place-items: center; font-size: 12px; line-height: 1; color: var(--text-3); }
+.change-row .chg-btn:hover { background: rgba(255,255,255,.1); color: #fff; }
+.change-row .chg-btn.ok:hover { background: rgba(74,222,128,.2); color: var(--green); }
+.change-row .chg-btn.no:hover { background: rgba(248,113,113,.2); color: var(--red); }
+.diff-head-actions { display: flex; gap: 5px; align-items: center; margin-left: auto; }
+.pill-btn.worktree-on { background: rgba(74,222,128,.18); border-color: rgba(74,222,128,.45); color: #86efac; }
+.wt-bar { display: flex; align-items: center; gap: 7px; padding: 5px 12px; background: rgba(74,222,128,.08); border-bottom: 1px solid rgba(74,222,128,.25); font-size: 11.5px; color: #86efac; }
+.wt-bar .wt-branch { font-family: var(--mono); font-weight: 600; }
 .btn { padding: 8px 16px; border-radius: 10px; font-size: 13px; font-weight: 600; transition: all .15s; }
 .btn.primary { background: linear-gradient(135deg, #3e8bff, #1f66e5); color: #fff; box-shadow: 0 6px 16px rgba(30,100,235,.35), inset 0 1px 0 rgba(255,255,255,.2); }
 .btn.primary:hover { filter: brightness(1.09); }

@@ -568,8 +568,10 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
         };
         *state.inner.root.lock().unwrap() = full.clone();
         let mut cfg = load_config();
-        cfg.root = full.to_string_lossy().to_string();
-        let _ = save_config(&cfg);
+        if !crate::git::is_worktree_path(&full) {
+            cfg.root = full.to_string_lossy().to_string();
+            let _ = save_config(&cfg);
+        }
         respond_json(stream, 200, &json!({"root": full.to_string_lossy()}));
         return;
     }
@@ -602,6 +604,9 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
         if let Some(v) = body.get("context_trim_percent").and_then(|v| v.as_u64()) {
             cfg.context_trim_percent = (v as u32).clamp(20, 95);
         }
+        if let Some(v) = body.get("approve_file_changes").and_then(|v| v.as_bool()) {
+            cfg.approve_file_changes = v;
+        }
         if let Err(e) = save_config(&cfg) {
             respond_json(stream, 500, &json!({"error": e}));
             return;
@@ -614,7 +619,8 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
             "max_requests_per_retry": cfg.max_requests_per_retry,
             "max_request_body_bytes": cfg.max_request_body_bytes,
             "enable_context_trim": cfg.enable_context_trim,
-            "context_trim_percent": cfg.context_trim_percent
+            "context_trim_percent": cfg.context_trim_percent,
+            "approve_file_changes": cfg.approve_file_changes
         }));
         return;
     }

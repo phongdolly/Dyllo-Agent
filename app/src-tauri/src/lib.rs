@@ -18,6 +18,7 @@ use tauri::{AppHandle, Emitter, Manager, State};
 mod artifacts;
 mod docread;
 mod github;
+mod git;
 mod mcp;
 mod media;
 mod net;
@@ -30,7 +31,7 @@ mod sites;
 mod templates;
 mod uia;
 
-const VERSION: &str = "1.22.0";
+const VERSION: &str = "1.23.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -86,6 +87,8 @@ struct Config {
     enable_context_trim: bool,
     #[serde(default = "default_trim_percent")]
     context_trim_percent: u32,
+    #[serde(default)]
+    approve_file_changes: bool,
 }
 
 fn default_max_rpm() -> u32 { 120 }
@@ -152,6 +155,7 @@ impl Default for Config {
             max_request_body_bytes: default_max_body_bytes(),
             enable_context_trim: true,
             context_trim_percent: default_trim_percent(),
+            approve_file_changes: false,
         }
     }
 }
@@ -366,6 +370,9 @@ fn load_config() -> Config {
             if let Some(v) = data.get("context_trim_percent").and_then(|v| v.as_u64()) {
                 cfg.context_trim_percent = (v as u32).clamp(20, 95);
             }
+            if let Some(v) = data.get("approve_file_changes").and_then(|v| v.as_bool()) {
+                cfg.approve_file_changes = v;
+            }
         }
     }
     if needs_encrypt && !cfg.api_key.is_empty() {
@@ -415,6 +422,7 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         "max_request_body_bytes": cfg.max_request_body_bytes,
         "enable_context_trim": cfg.enable_context_trim,
         "context_trim_percent": cfg.context_trim_percent,
+        "approve_file_changes": cfg.approve_file_changes,
     });
     let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     fs::write(config_path(), text + "\n").map_err(|e| format!("Không ghi được config.json: {e}"))
@@ -463,6 +471,7 @@ struct RunCtx {
     undo: Arc<Mutex<Option<RunUndo>>>,
     approvals: Arc<Mutex<Vec<String>>>,
     prompt_seq: Arc<AtomicU64>,
+    approve_file: Arc<AtomicBool>,
 }
 
 impl RunCtx {
@@ -478,6 +487,7 @@ impl RunCtx {
             undo: Arc::new(Mutex::new(None)),
             approvals: Arc::new(Mutex::new(Vec::new())),
             prompt_seq: Arc::new(AtomicU64::new(0)),
+            approve_file: Arc::new(AtomicBool::new(false)),
         }
     }
 
@@ -2552,7 +2562,49 @@ fn extra_tools() -> Vec<Value> {
     v.extend(app_tools());
     v.extend(media_tools());
     v.extend(v21_tools());
+    v.extend(git_tools());
     v
+}
+
+// Cong cu Git cho agent: xem trang thai, diff, nhanh, commit, tao Pull Request.
+fn git_tools() -> Vec<Value> {
+    vec![
+        json!({"type":"function","function":{
+            "name":"git_status",
+            "description":"Show the Git branch and working tree status (changed, untracked files) in the working directory. Read-only. Use it before committing or creating a branch.",
+            "parameters":{"type":"object","properties":{},"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"git_diff",
+            "description":"Show uncommitted Git changes (diff of tracked files and list of untracked files). Read-only. Optional path limits to one file.",
+            "parameters":{"type":"object","properties":{
+                "path":{"type":"string","description":"Optional file path to view diff for a single file."}
+            },"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"git_branch",
+            "description":"List Git branches when name is omitted. With name, create (default) or switch (switch=true) to that branch. Mutating calls ask the user to confirm first.",
+            "parameters":{"type":"object","properties":{
+                "name":{"type":"string","description":"Branch name, for example feature/login. Omit to list branches."},
+                "switch":{"type":"boolean","description":"If true, switch to an existing branch instead of creating a new one. Default false."}
+            },"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"git_commit",
+            "description":"Stage all changes (git add -A) and create a Git commit with the given message. ALWAYS asks the user to confirm first. Use clear short commit messages.",
+            "parameters":{"type":"object","properties":{
+                "message":{"type":"string","description":"Commit message describing what changed."}
+            },"required":["message"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"git_create_pr",
+            "description":"Push the current branch to origin and create a GitHub Pull Request with gh CLI. ALWAYS asks the user to confirm first. Requires GitHub CLI (gh) logged in.",
+            "parameters":{"type":"object","properties":{
+                "title":{"type":"string","description":"Pull Request title."},
+                "body":{"type":"string","description":"Optional Pull Request description (markdown)."}
+            },"required":["title"]}
+        }})
+    ]
 }
 
 // Cong cu 1.21: dieu khien may qua cay nut/ô nhập (UI Automation), quyen quan tri, dich vu ben thu ba,
@@ -3361,7 +3413,7 @@ fn system_prompt(root: &Path) -> String {
         root.display(),
         skills
     );
-    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n- Windows apps without screenshots: use ui_windows to find a window, ui_tree to read its buttons and edit boxes (with indexes), then ui_click(index) / ui_set_text(index, text) / ui_activate(title). The user must confirm ui_click and ui_set_text; call ui_tree again after each action to check the result. Use ui_* before falling back to pixel coordinates pc_*.\n- Admin rights: run_as_admin(command) runs PowerShell elevated after user confirmation; Windows shows a UAC prompt that the user must approve. Use it only when the task really needs admin rights.\n- Third-party services: call find_service(query) and service_guide(name) to pick and guide the user through sign-up (open the page with browser_open), then add keys to .env. Dyllo cannot create service accounts for the user.\n- Quick public web link: publish_site(folder) serves a static folder through the built-in server/tunnel; list_sites, unpublish_site(id).\n- Sync global skills across machines with sync_skills(action: push|pull) using a private GitHub Gist.\n- Sounds: create_sound(path, kind, seconds) for sound effects, create_music(path, mood, seconds) for simple background music; edit_video(input, output, start, duration, scale_width, speed, mute, audio, subtitles) to trim, resize, change speed, add voiceover or burn .srt subtitles.\n");
+    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n- Windows apps without screenshots: use ui_windows to find a window, ui_tree to read its buttons and edit boxes (with indexes), then ui_click(index) / ui_set_text(index, text) / ui_activate(title). The user must confirm ui_click and ui_set_text; call ui_tree again after each action to check the result. Use ui_* before falling back to pixel coordinates pc_*.\n- Admin rights: run_as_admin(command) runs PowerShell elevated after user confirmation; Windows shows a UAC prompt that the user must approve. Use it only when the task really needs admin rights.\n- Third-party services: call find_service(query) and service_guide(name) to pick and guide the user through sign-up (open the page with browser_open), then add keys to .env. Dyllo cannot create service accounts for the user.\n- Quick public web link: publish_site(folder) serves a static folder through the built-in server/tunnel; list_sites, unpublish_site(id).\n- Sync global skills across machines with sync_skills(action: push|pull) using a private GitHub Gist.\n- Sounds: create_sound(path, kind, seconds) for sound effects, create_music(path, mood, seconds) for simple background music; edit_video(input, output, start, duration, scale_width, speed, mute, audio, subtitles) to trim, resize, change speed, add voiceover or burn .srt subtitles.\n- Git: use git_status and git_diff (read-only) to inspect the repository. git_branch lists or creates/switches branches, git_commit stages all changes and commits, git_create_pr pushes the current branch and opens a Pull Request with gh CLI. Mutating Git tools ALWAYS ask the user to confirm first; if they deny, do not try another way.\n");
     if let Some((rel, text)) = project_instructions(root) {
         p.push_str(&format!("\n\nProject instructions from {rel} (follow these for this project):\n{text}\n"));
     }
@@ -3709,6 +3761,10 @@ fn kill_tree(_pid: u32) {}
 // Hoi nguoi dung truoc khi chay lenh shell. Tra ve true neu duoc dong y.
 // Moi lan chay co hang doi rieng; prompt trong cung mot luot chay lan luot tung cai.
 fn confirm_command(app: Option<&AppHandle>, state: &AppState, command: &str, reason: Option<&str>) -> bool {
+    confirm_command_diff(app, state, command, reason, None)
+}
+
+fn confirm_command_diff(app: Option<&AppHandle>, state: &AppState, command: &str, reason: Option<&str>, diff: Option<Value>) -> bool {
     let _ = state;
     let Some(ctx) = current_run() else {
         return false;
@@ -3723,6 +3779,9 @@ fn confirm_command(app: Option<&AppHandle>, state: &AppState, command: &str, rea
     let mut payload = json!({"type": "confirm_request", "command": command, "request_id": id});
     if let Some(r) = reason {
         payload["reason"] = json!(r);
+    }
+    if let Some(d) = diff {
+        payload["diff"] = d;
     }
     emit(app, payload);
     let mut decision: Option<bool> = None;
@@ -4450,21 +4509,79 @@ fn tool_run_checks(app: Option<&AppHandle>, state: &AppState, root: &Path, auto_
 
 // Diff don gian (LCS) de agent tu xem lai thay doi.
 fn make_diff(before: Option<&str>, after: &str, max_lines: usize) -> Vec<String> {
-    let old_text = before.unwrap_or("");
-    let a: Vec<&str> = old_text.lines().collect();
-    let b: Vec<&str> = after.lines().collect();
-    if before.is_none() {
-        let mut out = vec!["(tệp mới)".to_string()];
-        for l in b.iter().take(max_lines) {
-            out.push(format!("+{l}"));
-        }
-        if b.len() > max_lines {
-            out.push(format!("... (còn {} dòng)", b.len() - max_lines));
-        }
-        return out;
+    let d = build_diff(before, Some(after), 2000, 1200);
+    let mut out: Vec<String> = Vec::new();
+    if d.get("is_new").and_then(|v| v.as_bool()).unwrap_or(false) {
+        out.push("(tệp mới)".to_string());
     }
-    if a.len() > 500 || b.len() > 500 {
-        return vec![format!("(tệp dài: {} dòng → {} dòng; dùng read_file để xem chi tiết)", a.len(), b.len())];
+    if let Some(lines) = d.get("lines").and_then(|v| v.as_array()) {
+        for line in lines.iter().take(max_lines) {
+            let t = line.get("t").and_then(|v| v.as_str()).unwrap_or(" ");
+            let txt = line.get("text").and_then(|v| v.as_str()).unwrap_or("");
+            let pfx = match t {
+                "add" => "+",
+                "del" => "-",
+                "hunk" => "",
+                _ => " ",
+            };
+            if t == "hunk" {
+                out.push(format!("… {txt}"));
+            } else {
+                out.push(format!("{pfx}{txt}"));
+            }
+        }
+        if lines.len() > max_lines {
+            out.push("... (đã rút gọn)".to_string());
+        }
+        if d.get("truncated").and_then(|v| v.as_bool()).unwrap_or(false) && lines.len() <= max_lines {
+            out.push("... (tệp dài, đã rút gọn)".to_string());
+        }
+    }
+    if out.is_empty() {
+        out.push("(không có thay đổi nội dung)".to_string());
+    }
+    out
+}
+
+// Tao diff co cau truc voi so dong cu/moi de hien thi do/xanh tren UI.
+fn build_diff(before: Option<&str>, after: Option<&str>, max_lines: usize, context: usize) -> Value {
+    let is_new = before.is_none() && after.is_some();
+    let is_deleted = after.is_none() && before.is_some();
+    let old_text = before.unwrap_or("");
+    let new_text = after.unwrap_or("");
+    let a: Vec<&str> = old_text.lines().collect();
+    let b: Vec<&str> = new_text.lines().collect();
+    if a == b {
+        return json!({"lines": [], "added": 0, "removed": 0, "truncated": false, "is_new": is_new, "is_deleted": is_deleted});
+    }
+    // Voi tep qua dai, dung thuat toan Myers/opcodes gon hon: cat bot o giua neu cuc lon.
+    let too_big = a.len() > 2000 || b.len() > 2000;
+    if too_big {
+        let mut lines: Vec<Value> = Vec::new();
+        lines.push(json!({"t": "hunk", "old": null, "new": null, "text": "tệp dài, chỉ hiện khác biệt đầu/cuối"}));
+        let common = a.iter().zip(b.iter()).take_while(|(x, y)| x == y).count().min(40);
+        for i in 0..common {
+            lines.push(json!({"t": "ctx", "old": i + 1, "new": i + 1, "text": a[i]}));
+        }
+        let a_mid_end = a.len().saturating_sub(40);
+        let b_mid_end = b.len().saturating_sub(40);
+        let removed_est = a.len().saturating_sub(common + 40);
+        let added_est = b.len().saturating_sub(common + 40);
+        lines.push(json!({"t": "hunk", "old": null, "new": null, "text": format!("... ~{removed_est} dòng cũ / ~{added_est} dòng mới bị lược ...")}));
+        for i in a_mid_end..a.len() {
+            lines.push(json!({"t": "del", "old": i + 1, "new": null, "text": a[i]}));
+        }
+        for i in b_mid_end..b.len() {
+            lines.push(json!({"t": "add", "old": null, "new": i + 1, "text": b[i]}));
+        }
+        return json!({
+            "lines": lines,
+            "added": added_est as i64,
+            "removed": removed_est as i64,
+            "truncated": true,
+            "is_new": is_new,
+            "is_deleted": is_deleted
+        });
     }
     let n = a.len();
     let m = b.len();
@@ -4474,53 +4591,85 @@ fn make_diff(before: Option<&str>, after: &str, max_lines: usize) -> Vec<String>
             dp[i][j] = if a[i - 1] == b[j - 1] { dp[i - 1][j - 1] + 1 } else { dp[i - 1][j].max(dp[i][j - 1]) };
         }
     }
-    let mut ops: Vec<(char, &str)> = Vec::new();
+    let mut ops: Vec<(char, Option<usize>, Option<usize>)> = Vec::new();
     let (mut i, mut j) = (n, m);
     while i > 0 || j > 0 {
         if i > 0 && j > 0 && a[i - 1] == b[j - 1] {
-            ops.push((' ', a[i - 1]));
+            ops.push((' ', Some(i - 1), Some(j - 1)));
             i -= 1;
             j -= 1;
         } else if j > 0 && (i == 0 || dp[i][j - 1] >= dp[i - 1][j]) {
-            ops.push(('+', b[j - 1]));
+            ops.push(('+', None, Some(j - 1)));
             j -= 1;
         } else {
-            ops.push(('-', a[i - 1]));
+            ops.push(('-', Some(i - 1), None));
             i -= 1;
         }
     }
     ops.reverse();
-    if !ops.iter().any(|x| x.0 != ' ') {
-        return vec!["(không có thay đổi nội dung)".to_string()];
-    }
+    let mut added = 0i64;
+    let mut removed = 0i64;
     let mut keep = vec![false; ops.len()];
-    for (k, op) in ops.iter().enumerate() {
-        if op.0 != ' ' {
-            let lo = k.saturating_sub(2);
-            let hi = (k + 2).min(ops.len() - 1);
+    for (k, (op, _, _)) in ops.iter().enumerate() {
+        if *op == '+' {
+            added += 1;
+        } else if *op == '-' {
+            removed += 1;
+        }
+        if *op != ' ' {
+            let lo = k.saturating_sub(context);
+            let hi = (k + context).min(ops.len().saturating_sub(1));
             for item in keep.iter_mut().take(hi + 1).skip(lo) {
                 *item = true;
             }
         }
     }
-    let mut out: Vec<String> = Vec::new();
-    let mut skipped = false;
-    for (k, op) in ops.iter().enumerate() {
+    let mut lines: Vec<Value> = Vec::new();
+    let mut truncated = false;
+    let mut last_kept: Option<usize> = None;
+    for (k, (op, oi, ni)) in ops.iter().enumerate() {
         if !keep[k] {
-            skipped = true;
             continue;
         }
-        if skipped {
-            out.push("…".to_string());
-            skipped = false;
+        if let Some(prev) = last_kept {
+            if k > prev + 1 {
+                if lines.len() >= max_lines {
+                    truncated = true;
+                    break;
+                }
+                lines.push(json!({"t": "hunk", "old": null, "new": null, "text": "..."}));
+            }
         }
-        out.push(format!("{}{}", op.0, op.1));
-        if out.len() >= max_lines {
-            out.push("... (đã rút gọn)".to_string());
+        if lines.len() >= max_lines {
+            truncated = true;
             break;
         }
+        let text = match op {
+            '+' => b[ni.unwrap_or(0)],
+            '-' => a[oi.unwrap_or(0)],
+            _ => a[oi.unwrap_or(0)],
+        };
+        let t = match op {
+            '+' => "add",
+            '-' => "del",
+            _ => "ctx",
+        };
+        lines.push(json!({
+            "t": t,
+            "old": oi.map(|x| x + 1),
+            "new": ni.map(|x| x + 1),
+            "text": text
+        }));
+        last_kept = Some(k);
     }
-    out
+    json!({
+        "lines": lines,
+        "added": added,
+        "removed": removed,
+        "truncated": truncated,
+        "is_new": is_new,
+        "is_deleted": is_deleted
+    })
 }
 
 fn tool_review_changes(root: &Path, changes: &[FileChange]) -> String {
@@ -5676,6 +5825,194 @@ fn undo_changes(state: State<'_, AppState>, id: String) -> Result<Value, String>
     Ok(json!({"restored": restored, "removed": removed}))
 }
 
+fn manifest_for_path(run_id: Option<&str>, path: &str) -> Option<(String, Value)> {
+    let dir = undo_dir();
+    if let Some(rid) = run_id.map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        if rid.chars().all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_') {
+            if let Ok(raw) = fs::read_to_string(dir.join(format!("{rid}.json"))) {
+                if let Ok(v) = serde_json::from_str::<Value>(&raw) {
+                    if v.get("entries").and_then(|e| e.as_array()).map(|arr| arr.iter().any(|e| e.get("path").and_then(|p| p.as_str()) == Some(path))).unwrap_or(false) {
+                        return Some((rid.to_string(), v));
+                    }
+                }
+            }
+        }
+    }
+    // Tim manifest moi nhat co chua path.
+    let Ok(rd) = fs::read_dir(&dir) else { return None };
+    let mut items: Vec<(u64, String, Value)> = Vec::new();
+    for e in rd.flatten() {
+        let p = e.path();
+        if p.extension().and_then(|x| x.to_str()) != Some("json") {
+            continue;
+        }
+        let Ok(raw) = fs::read_to_string(&p) else { continue };
+        let Ok(v) = serde_json::from_str::<Value>(&raw) else { continue };
+        let has = v.get("entries").and_then(|e| e.as_array()).map(|arr| arr.iter().any(|e| e.get("path").and_then(|p| p.as_str()) == Some(path))).unwrap_or(false);
+        if !has {
+            continue;
+        }
+        let id = v.get("id").and_then(|x| x.as_str()).unwrap_or("").to_string();
+        let created = v.get("created_at").and_then(|x| x.as_u64()).unwrap_or(0);
+        items.push((created, id, v));
+    }
+    items.sort_by(|a, b| b.0.cmp(&a.0));
+    items.into_iter().next().map(|(_, id, v)| (id, v))
+}
+
+#[tauri::command]
+fn get_file_diff(path: String, run_id: Option<String>) -> Result<Value, String> {
+    let path = path.trim().to_string();
+    if path.is_empty() {
+        return Err("Thiếu đường dẫn tệp.".into());
+    }
+    let Some((id, manifest)) = manifest_for_path(run_id.as_deref(), &path) else {
+        // Khong co manifest (vd thay doi ngoai Dyllo): thu doc tu git hoac bao khong co.
+        return Ok(json!({
+            "path": path,
+            "run_id": "",
+            "found": false,
+            "lines": [],
+            "added": 0,
+            "removed": 0,
+            "truncated": false,
+            "message": "Không tìm thấy bản sao trước khi sửa để tạo diff cho tệp này."
+        }));
+    };
+    let root = PathBuf::from(manifest.get("root").and_then(|x| x.as_str()).unwrap_or(""));
+    let dir = undo_dir();
+    let entries = manifest.get("entries").and_then(|e| e.as_array()).cloned().unwrap_or_default();
+    let entry = entries.iter().find(|e| e.get("path").and_then(|p| p.as_str()) == Some(path.as_str()));
+    let Some(entry) = entry else {
+        return Ok(json!({"path": path, "run_id": id, "found": false, "lines": [], "added": 0, "removed": 0, "truncated": false}));
+    };
+    let existed = entry.get("existed").and_then(|x| x.as_bool()).unwrap_or(false);
+    let before: Option<String> = if existed {
+        let b = entry.get("backup").and_then(|x| x.as_str()).unwrap_or("");
+        fs::read(dir.join(&id).join(b)).ok().map(|bytes| String::from_utf8_lossy(&bytes).to_string())
+    } else {
+        None
+    };
+    let full = safe_join(&root, &path).ok();
+    let after: Option<String> = full
+        .as_ref()
+        .filter(|p| p.is_file())
+        .and_then(|p| fs::read(p).ok())
+        .map(|bytes| {
+            if bytes.len() > 1_500_000 {
+                String::from_utf8_lossy(&bytes[..1_500_000]).to_string()
+            } else {
+                String::from_utf8_lossy(&bytes).to_string()
+            }
+        });
+    let d = build_diff(before.as_deref(), after.as_deref(), 1200, 3);
+    Ok(json!({
+        "path": path,
+        "run_id": id,
+        "found": true,
+        "before_exists": existed,
+        "after_exists": after.is_some(),
+        "lines": d.get("lines").cloned().unwrap_or(json!([])),
+        "added": d.get("added").cloned().unwrap_or(json!(0)),
+        "removed": d.get("removed").cloned().unwrap_or(json!(0)),
+        "truncated": d.get("truncated").cloned().unwrap_or(json!(false)),
+        "is_new": d.get("is_new").cloned().unwrap_or(json!(false)),
+        "is_deleted": d.get("is_deleted").cloned().unwrap_or(json!(false)),
+    }))
+}
+
+#[tauri::command]
+fn revert_file_change(run_id: Option<String>, path: String) -> Result<Value, String> {
+    let path = path.trim().to_string();
+    if path.is_empty() {
+        return Err("Thiếu đường dẫn tệp.".into());
+    }
+    let Some((id, mut manifest)) = manifest_for_path(run_id.as_deref(), &path) else {
+        return Err("Không tìm thấy bản sao để hoàn tác tệp này.".into());
+    };
+    let root = PathBuf::from(manifest.get("root").and_then(|x| x.as_str()).unwrap_or(""));
+    let root = root.canonicalize().map_err(|_| "Thư mục dự án không còn tồn tại.".to_string())?;
+    let dir = undo_dir();
+    let mut entries = manifest.get("entries").and_then(|e| e.as_array()).cloned().unwrap_or_default();
+    let pos = entries.iter().position(|e| e.get("path").and_then(|p| p.as_str()) == Some(path.as_str()));
+    let Some(pos) = pos else {
+        return Err(format!("Không tìm thấy bản ghi thay đổi của tệp {path}."));
+    };
+    let entry = entries[pos].clone();
+    let full = safe_join(&root, &path)?;
+    let cur = fs::read(&full).ok();
+    let cur_exists = full.is_file() && cur.is_some();
+    let after_exists = entry.get("after_exists").and_then(|x| x.as_bool()).unwrap_or(false);
+    let after_hash = entry.get("after_hash").and_then(|x| x.as_str()).unwrap_or("");
+    let same = cur_exists == after_exists
+        && (!after_exists || cur.as_ref().map(|b| fnv64_hex(b)).unwrap_or_default() == after_hash);
+    if !same {
+        return Err(format!("Không hoàn tác được vì tệp {path} đã thay đổi sau đó."));
+    }
+    let existed = entry.get("existed").and_then(|x| x.as_bool()).unwrap_or(false);
+    if existed {
+        let b = entry.get("backup").and_then(|x| x.as_str()).unwrap_or("");
+        let bp = dir.join(&id).join(b);
+        if !bp.is_file() {
+            return Err(format!("Thiếu bản sao của tệp {path}."));
+        }
+        let bytes = fs::read(&bp).map_err(|e| format!("Không đọc được bản sao của {path}: {e}"))?;
+        if let Some(parent) = full.parent() {
+            let _ = fs::create_dir_all(parent);
+        }
+        fs::write(&full, bytes).map_err(|e| format!("Không ghi lại được {path}: {e}"))?;
+    } else if full.is_file() {
+        fs::remove_file(&full).map_err(|e| format!("Không xoá được {path}: {e}"))?;
+    }
+    // Bo entry nay khoi manifest de hoan tac ca luot khong bi loi sau do.
+    entries.remove(pos);
+    manifest["entries"] = Value::Array(entries);
+    if let Ok(text) = serde_json::to_string(&manifest) {
+        let _ = fs::write(dir.join(format!("{id}.json")), text);
+    }
+    Ok(json!({"ok": true, "path": path, "restored": existed, "removed": !existed}))
+}
+
+// ---------------------------------------------------------------------------
+// Lenh Tauri: Git worktree rieng cho tung chat
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn worktree_create(chat_id: String, repo: String) -> Result<Value, String> {
+    git::worktree_create(&chat_id, &repo)
+}
+
+#[tauri::command]
+fn worktree_info(chat_id: String) -> Value {
+    git::worktree_info(&chat_id)
+}
+
+#[tauri::command]
+fn worktree_merge(chat_id: String) -> Result<Value, String> {
+    git::worktree_merge(&chat_id)
+}
+
+#[tauri::command]
+fn worktree_discard(chat_id: String) -> Result<Value, String> {
+    git::worktree_discard(&chat_id)
+}
+
+#[tauri::command]
+fn git_repo_status(path: Option<String>) -> Value {
+    let default_root = load_config().root;
+    let p = path
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .map(PathBuf::from)
+        .unwrap_or_else(|| if default_root.trim().is_empty() { home_dir() } else { PathBuf::from(default_root) });
+    let repo = git::is_repo(&p);
+    json!({
+        "is_repo": repo,
+        "branch": if repo { git::current_branch(&p) } else { String::new() },
+        "root": if repo { git::repo_root_for(&p).to_string_lossy().to_string() } else { String::new() }
+    })
+}
+
 fn share_link_for(base: &str, id: &str) -> String {
     if base.trim().is_empty() {
         String::new()
@@ -6006,6 +6343,52 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
         }
         "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" => tool_create_artifact(app, root, name, args),
         "run_checks" => tool_run_checks(app, state, root, auto_approve),
+        "git_status" => git::status_text(root),
+        "git_diff" => git::diff_text(root, args.get("path").and_then(|v| v.as_str())),
+        "git_branch" => {
+            let bname = args.get("name").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if bname.is_empty() {
+                git::branch_text(root, None, false)
+            } else {
+                let switch_only = args.get("switch").and_then(|v| v.as_bool()).unwrap_or(false);
+                let desc = if switch_only {
+                    format!("Chuyển sang nhánh Git: {bname}")
+                } else {
+                    format!("Tạo/chuyển sang nhánh Git: {bname}")
+                };
+                if !confirm_command(app, state, &desc, Some("thay đổi nhánh Git đang làm việc")) {
+                    "Người dùng đã từ chối thao tác nhánh Git.".to_string()
+                } else {
+                    git::branch_text(root, Some(bname), switch_only)
+                }
+            }
+        }
+        "git_commit" => {
+            let msg = args.get("message").and_then(|v| v.as_str()).unwrap_or("").trim();
+            if msg.is_empty() {
+                "LỖI: thiếu message (mô tả commit).".into()
+            } else if !confirm_command(app, state, &format!("git commit -m \"{msg}\""), Some("lưu toàn bộ thay đổi hiện có vào lịch sử Git")) {
+                "Người dùng đã từ chối thực hiện git commit.".to_string()
+            } else {
+                git::commit_text(root, msg)
+            }
+        }
+        "git_create_pr" => {
+            let title = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let body = args.get("body").and_then(|v| v.as_str()).unwrap_or("");
+            if title.is_empty() {
+                "LỖI: thiếu title (tiêu đề Pull Request).".into()
+            } else if !confirm_command(
+                app,
+                state,
+                &format!("git push nhánh hiện tại và tạo Pull Request: {title}"),
+                Some("đẩy nhánh hiện tại lên GitHub và tạo Pull Request công khai"),
+            ) {
+                "Người dùng đã từ chối tạo Pull Request.".to_string()
+            } else {
+                git::create_pr_text(root, title, body)
+            }
+        }
         "list_chats" => tool_list_chats(state),
         "read_chat" => tool_read_chat(state, &s("id"), args.get("limit").and_then(|v| v.as_i64()).unwrap_or(30)),
         "review_changes" => {
@@ -6267,6 +6650,9 @@ fn filter_subagent_tools(role: &str, all: Value) -> Value {
                         | "create_video"
                         | "edit_image"
                         | "text_to_speech"
+                        | "git_commit"
+                        | "git_create_pr"
+                        | "git_branch"
                 )
             {
                 return false;
@@ -6592,6 +6978,40 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
     } else {
         None
     };
+    // Che do Duyet thay doi tep: hien diff do/xanh truoc khi ghi.
+    if let Some(ctx_c) = current_run() {
+        if ctx_c.approve_file.load(Ordering::SeqCst) && matches!(name, "write_file" | "replace_in_file" | "move_path") {
+            let p = targs.get("path").and_then(|v| v.as_str()).unwrap_or("");
+            let (prompt, preview) = match name {
+                "write_file" => {
+                    let after = targs.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    (
+                        format!("Ghi tệp: {p}"),
+                        build_diff(path_before.as_deref(), Some(after), 300, 3),
+                    )
+                }
+                "replace_in_file" => {
+                    let old_t = targs.get("old_text").and_then(|v| v.as_str()).unwrap_or("");
+                    let new_t = targs.get("new_text").and_then(|v| v.as_str()).unwrap_or("");
+                    let after = path_before.as_deref().map(|t| t.replace(old_t, new_t));
+                    (
+                        format!("Sửa tệp: {p}"),
+                        build_diff(path_before.as_deref(), after.as_deref(), 300, 3),
+                    )
+                }
+                _ => {
+                    let to = targs.get("new_path").and_then(|v| v.as_str()).unwrap_or("");
+                    (
+                        format!("Đổi tên/di chuyển tệp: {p} → {to}"),
+                        json!({"lines": [{"t": "hunk", "old": null, "new": null, "text": format!("Chuyển {p} → {to}")}], "added": 0, "removed": 0, "truncated": false}),
+                    )
+                }
+            };
+            if !confirm_command_diff(app, state, &prompt, Some("bạn đang bật Duyệt thay đổi tệp trước khi ghi"), Some(preview)) {
+                return ("Người dùng đã từ chối thay đổi tệp này. Không được sửa bằng cách khác; hãy hỏi người dùng.".to_string(), false);
+            }
+        }
+    }
     let result = execute_tool(app, state, root, name, targs, auto_approve);
     let mut ok = !result.starts_with("LỖI:") && !result.contains("Người dùng đã từ chối");
     if name == "run_command" && result.starts_with("[exit code ") && !result.starts_with("[exit code 0]") {
@@ -6720,6 +7140,7 @@ fn push_screenshot_message(messages: &mut Vec<Value>, path: &str) {
 
 fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf, history: Vec<Value>, text: String, attachments: Vec<Value>, auto_approve: bool, ctx: RunCtx) {
     let _scope = CtxScope::enter(ctx.clone());
+    ctx.approve_file.store(cfg.approve_file_changes, Ordering::SeqCst);
     let _cleanup = RunCleanup { inner: state.inner.clone(), chat_id: ctx.chat_id.clone() };
     ctx.stop.store(false, Ordering::SeqCst);
     ctx.changes.lock().unwrap().clear();
@@ -7288,6 +7709,7 @@ fn get_settings(state: State<'_, AppState>) -> Value {
         "max_request_body_bytes": cfg.max_request_body_bytes,
         "enable_context_trim": cfg.enable_context_trim,
         "context_trim_percent": cfg.context_trim_percent,
+        "approve_file_changes": cfg.approve_file_changes,
     })
 }
 
@@ -7305,6 +7727,7 @@ fn save_settings(
     max_request_body_bytes: Option<u64>,
     enable_context_trim: Option<bool>,
     context_trim_percent: Option<u32>,
+    approve_file_changes: Option<bool>,
 ) -> Result<Value, String> {
     let mut cfg = load_config();
     cfg.base_url = if base_url.trim().is_empty() { DEFAULT_BASE_URL.to_string() } else { base_url.trim().trim_end_matches('/').to_string() };
@@ -7334,7 +7757,13 @@ fn save_settings(
     if let Some(v) = context_trim_percent {
         cfg.context_trim_percent = v.clamp(20, 95);
     }
-    cfg.root = current_root(&state).to_string_lossy().to_string();
+    if let Some(v) = approve_file_changes {
+        cfg.approve_file_changes = v;
+    }
+    let cur = current_root(&state);
+    if !git::is_worktree_path(&cur) {
+        cfg.root = cur.to_string_lossy().to_string();
+    }
     save_config(&cfg)?;
     Ok(json!({
         "base_url": cfg.base_url,
@@ -7347,7 +7776,8 @@ fn save_settings(
         "max_requests_per_retry": cfg.max_requests_per_retry,
         "max_request_body_bytes": cfg.max_request_body_bytes,
         "enable_context_trim": cfg.enable_context_trim,
-        "context_trim_percent": cfg.context_trim_percent
+        "context_trim_percent": cfg.context_trim_percent,
+        "approve_file_changes": cfg.approve_file_changes
     }))
 }
 
@@ -7501,8 +7931,10 @@ fn set_root(state: State<'_, AppState>, path: String) -> Result<String, String> 
     }
     *state.inner.root.lock().unwrap() = full.clone();
     let mut cfg = load_config();
-    cfg.root = full.to_string_lossy().to_string();
-    let _ = save_config(&cfg);
+    if !git::is_worktree_path(&full) {
+        cfg.root = full.to_string_lossy().to_string();
+        let _ = save_config(&cfg);
+    }
     Ok(full.to_string_lossy().to_string())
 }
 
@@ -8318,6 +8750,13 @@ pub fn run() {
             save_settings,
             fetch_models,
             set_root,
+            get_file_diff,
+            revert_file_change,
+            worktree_create,
+            worktree_info,
+            worktree_merge,
+            worktree_discard,
+            git_repo_status,
             list_dir,
             read_text_file,
             preview_document,

@@ -104,6 +104,10 @@
         <div class="top-title ellipsis" id="top-title">Cuộc trò chuyện mới</div>
       </div>
       <div class="top-right">
+        <button class="pill-btn" id="btn-worktree" title="Tách nhánh Git riêng cho cuộc trò chuyện này">
+          <svg viewBox="0 0 16 16"><circle cx="4.5" cy="3.5" r="1.8"/><circle cx="4.5" cy="12.5" r="1.8"/><circle cx="11.5" cy="6.5" r="1.8"/><path d="M4.5 5.3v5.4M11.5 8.3c0 2.2-3.5 1.2-5 3.2"/></svg>
+          <span id="btn-worktree-label">Nhánh riêng</span>
+        </button>
         <button class="pill-btn" id="btn-toggle-panel" title="Ẩn / hiện bảng tệp (Ctrl+Shift+E)">
           <svg viewBox="0 0 16 16"><rect x="2" y="2.5" width="12" height="11" rx="2"/><path d="M6 2.5v11"/></svg>
           <span>Tệp</span>
@@ -249,6 +253,7 @@
     <p>Dyllo Agent muốn thực hiện thao tác sau trên máy tính của bạn:</p>
     <div class="confirm-reason hidden" id="confirm-reason"></div>
     <pre class="confirm-cmd" id="confirm-cmd"></pre>
+    <div class="confirm-diff hidden" id="confirm-diff"></div>
     <div class="modal-actions">
       <button class="btn ghost" id="confirm-deny">Từ chối</button>
       <button class="btn primary" id="confirm-allow">Cho phép</button>
@@ -521,6 +526,14 @@
         <button class="btn ghost sm" id="tts-test" type="button">Đọc thử</button>
       </div>
       <small>Agent đọc văn bản bằng công cụ <b>text_to_speech</b> (đọc trên loa hoặc xuất tệp .wav). Chọn giọng tiếng Việt nếu máy đã cài (Windows Settings &gt; Time &amp; Language &gt; Speech).</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">DUYỆT THAY ĐỔI TỆP</div>
+      <label class="upd-check">
+        <input type="checkbox" id="set-approve-files">
+        <span>Hỏi duyệt trước khi ghi/sửa tệp (hiện diff đỏ/xanh trong hộp thoại Cho phép / Từ chối)</span>
+      </label>
+      <small>Khi bật, mọi lần agent gọi <b>write_file</b>, <b>replace_in_file</b> hoặc <b>move_path</b> sẽ hiện diff đỏ/xanh và hỏi bạn trước khi áp dụng lên đĩa (kể cả khi đã bật Tự chạy lệnh). Mặc định tắt: agent ghi trực tiếp như trước, bạn vẫn xem diff và Chấp nhận/Từ chối từng tệp trong tab <b>THAY ĐỔI</b>.</small>
     </div>
     <div class="web-box">
       <div class="web-title">TỰ CHẠY &amp; CẬP NHẬT</div>
