@@ -495,6 +495,50 @@ pub fn status() -> Value {
     json!({"providers": out, "redirect_uri": redirect})
 }
 
+// Huong dan 1 nut: mo trang tao ung dung + chep san Redirect URI + mo trang dang nhap neu da cau hinh.
+pub fn guided_start(key: &str, open_console: bool) -> Result<Value, String> {
+    let p = provider(key).ok_or("Ứng dụng không được hỗ trợ.")?;
+    let store = load_store();
+    let cfg = app_cfg(&store, key);
+    let client_id = cfg.get("client_id").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    let has_secret = !get_secret(&cfg, "client_secret").is_empty();
+    let base = crate::server::local_base();
+    let redirect = if base.is_empty() {
+        "http://localhost:4870/oauth/callback".to_string()
+    } else {
+        format!("{base}/oauth/callback")
+    };
+    let configured = !client_id.is_empty() && has_secret;
+    let mut notes: Vec<String> = Vec::new();
+    if open_console {
+        let _ = crate::net::browser_open(p.console_url);
+        notes.push(format!("Đã mở trang tạo ứng dụng {} trong trình duyệt.", p.label));
+    }
+    let mut auth_url = String::new();
+    if configured {
+        let r = start(key)?;
+        auth_url = r.get("url").and_then(|v| v.as_str()).unwrap_or("").to_string();
+        notes.push("Đã mở trang đăng nhập OAuth. Hoàn tất đăng nhập trên trình duyệt rồi quay lại Dyllo.".to_string());
+    } else {
+        notes.push(format!("Chưa có Client ID/Secret cho {}. Làm theo 3 bước: 1) Bấm “Mở trang tạo ứng dụng” ({}); 2) Thêm Redirect URI bên dưới vào ứng dụng; 3) Dán Client ID + Client Secret rồi bấm “Lưu & Kết nối”.", p.label, p.console_url));
+    }
+    Ok(json!({
+        "key": p.key,
+        "label": p.label,
+        "configured": configured,
+        "redirect_uri": redirect,
+        "console_url": p.console_url,
+        "auth_url": auth_url,
+        "steps": [
+            "1. Mở trang tạo ứng dụng của dịch vụ (nút bên dưới) và tạo OAuth App / Client.",
+            format!("2. Thêm Redirect URI chính xác: {}", redirect),
+            "3. Dán Client ID và Client Secret vào ô bên dưới, bấm “Lưu & Kết nối”.",
+            "4. Đăng nhập và bấm Cho phép trên trang của dịch vụ; quay lại Dyllo, thẻ sẽ báo Đã kết nối."
+        ],
+        "notes": notes
+    }))
+}
+
 pub fn save_client(key: &str, client_id: &str, client_secret: &str) -> Result<Value, String> {
     let p = provider(key).ok_or("Ứng dụng không được hỗ trợ.")?;
     let cid = client_id.trim().to_string();

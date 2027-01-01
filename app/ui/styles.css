@@ -884,6 +884,11 @@ svg.gear { stroke-width: 1.8; }
 .oauth-wait { font-size: 10.5px; font-weight: 600; color: #fcd34d; }
 .oauth-desc { font-size: 10.5px; line-height: 1.5; color: var(--text-3); word-break: break-word; }
 .oauth-cfg { display: flex; flex-direction: column; gap: 6px; }
+.oauth-guided { padding: 8px 10px; border: 1px dashed rgba(62,139,255,.35); border-radius: 9px; background: rgba(62,139,255,.06); font-size: 11.5px; color: var(--text-2); line-height: 1.6; }
+.oauth-steps-title { font-weight: 700; color: var(--accent-2); margin-bottom: 4px; }
+.oauth-step { padding: 1px 0; }
+.oauth-step-redirect { margin-top: 5px; display: flex; align-items: center; gap: 6px; flex-wrap: wrap; }
+.oauth-step-redirect code { font-family: var(--mono); font-size: 10.5px; color: var(--accent-2); word-break: break-all; user-select: text; }
 .oauth-cfg input { width: 100%; background: #080e1a; border: 1px solid var(--line-2); border-radius: 9px; padding: 7px 9px; font-size: 12px; color: var(--text); }
 .oauth-cfg input:focus { border-color: rgba(62,139,255,.65); outline: none; }
 .oauth-redirect { font-size: 10.5px; color: var(--text-3); line-height: 1.5; word-break: break-all; }

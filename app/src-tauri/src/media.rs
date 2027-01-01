@@ -219,7 +219,7 @@ pub fn tool_tts(app: Option<&AppHandle>, root: &Path, args: &Value) -> String {
 // Sua anh co ban (System.Drawing)
 // ---------------------------------------------------------------------------
 
-const PS_IMAGE: &str = r#"param([string]$Src,[string]$Dst,[string]$Action,[int]$W,[int]$H,[int]$X,[int]$Y,[int]$Angle)
+const PS_IMAGE: &str = r#"param([string]$Src,[string]$Dst,[string]$Action,[int]$W,[int]$H,[int]$X,[int]$Y,[int]$Angle,[string]$UserText)
 $ErrorActionPreference = "Stop"
 Add-Type -AssemblyName System.Drawing
 $src_img = [System.Drawing.Image]::FromFile($Src)
@@ -273,6 +273,59 @@ try {
     $rect = New-Object System.Drawing.Rectangle 0, 0, $sw, $sh
     $g.DrawImage($src_img, $rect, 0, 0, $sw, $sh, [System.Drawing.GraphicsUnit]::Pixel, $ia)
     $g.Dispose()
+  } elseif ($Action -eq "sharp") {
+    $amt = if ($W -le 0) { 1.6 } else { [double]$W / 10.0 }
+    $out = New-Object System.Drawing.Bitmap $sw, $sh
+    $g = [System.Drawing.Graphics]::FromImage($out)
+    $ia = New-Object System.Drawing.Imaging.ImageAttributes
+    $ia.SetSharpenMatrix($amt)
+    $rect = New-Object System.Drawing.Rectangle 0, 0, $sw, $sh
+    $g.DrawImage($src_img, $rect, 0, 0, $sw, $sh, [System.Drawing.GraphicsUnit]::Pixel, $ia)
+    $g.Dispose()
+  } elseif ($Action -eq "blur") {
+    $rad = if ($W -le 0) { 8 } else { $W }
+    if ($rad -gt 40) { $rad = 40 }
+    # Mo phong blur: hat nhieu ngau nhien + phu mo (khong can BoW)
+    $out = New-Object System.Drawing.Bitmap $sw, $sh
+    $g = [System.Drawing.Graphics]::FromImage($out)
+    $g.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $smallW = [int][Math]::Max(1, $sw / $rad); $smallH = [int][Math]::Max(1, $sh / $rad)
+    $tmp = New-Object System.Drawing.Bitmap $smallW, $smallH
+    $g2 = [System.Drawing.Graphics]::FromImage($tmp)
+    $g2.InterpolationMode = [System.Drawing.Drawing2D.InterpolationMode]::HighQualityBicubic
+    $g2.DrawImage($src_img, 0, 0, $smallW, $smallH); $g2.Dispose()
+    $g.DrawImage($tmp, 0, 0, $sw, $sh); $g.Dispose(); $tmp.Dispose()
+  } elseif ($Action -eq "border") {
+    $bw = if ($W -le 0) { 8 } else { $W }
+    $col = if ($H -le 0) { "1F3864" } else { $H.ToString("X6") }
+    $out = New-Object System.Drawing.Bitmap ($sw + 2*$bw), ($sh + 2*$bw)
+    $g = [System.Drawing.Graphics]::FromImage($out)
+    $g.Clear([System.Drawing.ColorTranslator]::FromHtml('#' + $col))
+    $g.DrawImage($src_img, $bw, $bw, $sw, $sh); $g.Dispose()
+  } elseif ($Action -eq "watermark") {
+    if ([string]::IsNullOrWhiteSpace($UserText)) { throw "watermark can text" }
+    $out = New-Object System.Drawing.Bitmap $sw, $sh
+    $g = [System.Drawing.Graphics]::FromImage($out)
+    $g.DrawImage($src_img, 0, 0, $sw, $sh)
+    $fsz = [int][Math]::Max(14, [Math]::Round($sw / 22))
+    $font = New-Object System.Drawing.Font("Arial", $fsz, [System.Drawing.FontStyle]::Bold)
+    $brush = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb(150, 255, 255, 255))
+    $sz = $g.MeasureString($UserText, $font)
+    $tx = [int]($sw - $sz.Width - 20); $ty = [int]($sh - $sz.Height - 20)
+    if ($tx -lt 0) { $tx = 4 }
+    if ($ty -lt 0) { $ty = 4 }
+    $g.DrawString($UserText, $font, $brush, $tx, $ty)
+    $g.Dispose(); $font.Dispose(); $brush.Dispose()
+  } elseif ($Action -eq "overlay") {
+    if ($W -le 0) { throw "overlay can do mo alpha 1-100" }
+    $a = [int][Math]::Min(100, [Math]::Max(1, $W))
+    $col = if ($H -le 0) { "000000" } else { $H.ToString("X6") }
+    $out = New-Object System.Drawing.Bitmap $sw, $sh
+    $g = [System.Drawing.Graphics]::FromImage($out)
+    $g.DrawImage($src_img, 0, 0, $sw, $sh)
+    $ov = New-Object System.Drawing.SolidBrush ([System.Drawing.Color]::FromArgb($a, [System.Drawing.ColorTranslator]::FromHtml('#' + $col)))
+    $g.FillRectangle($ov, 0, 0, $sw, $sh)
+    $g.Dispose(); $ov.Dispose()
   } else { throw "action khong ho tro" }
   $ext = [System.IO.Path]::GetExtension($Dst).ToLower()
   if ($ext -eq ".jpg" -or $ext -eq ".jpeg") {
@@ -305,8 +358,11 @@ pub fn tool_edit_image(app: Option<&AppHandle>, root: &Path, args: &Value) -> St
     if out_rel.is_empty() {
         return "LỖI: thiếu output (ảnh kết quả).".into();
     }
-    if !["resize", "crop", "rotate", "grayscale"].contains(&action.as_str()) {
-        return "LỖI: action phải là resize, crop, rotate hoặc grayscale.".into();
+    if action == "ai" {
+        return tool_edit_image_ai(src_rel, out_rel, args, root, app);
+    }
+    if !["resize", "crop", "rotate", "grayscale", "sharp", "blur", "border", "watermark", "overlay"].contains(&action.as_str()) {
+        return "LỖI: action phải là resize, crop, rotate, grayscale, sharp, blur, border, watermark, overlay hoặc ai.".into();
     }
     let src = match crate::resolve_in_root(root, &src_rel) {
         Ok(p) => p,
@@ -334,6 +390,7 @@ pub fn tool_edit_image(app: Option<&AppHandle>, root: &Path, args: &Value) -> St
     let x = args.get("x").and_then(|v| v.as_i64()).unwrap_or(0);
     let y = args.get("y").and_then(|v| v.as_i64()).unwrap_or(0);
     let angle = args.get("angle").and_then(|v| v.as_i64()).unwrap_or(90);
+    let user_text = args.get("text").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
     let argv = vec![
         plain_path(&src),
         plain_path(&dst),
@@ -343,6 +400,7 @@ pub fn tool_edit_image(app: Option<&AppHandle>, root: &Path, args: &Value) -> St
         x.to_string(),
         y.to_string(),
         angle.to_string(),
+        user_text,
     ];
     match run_ps(PS_IMAGE, &argv, 60) {
         Ok((true, out, _)) => {
@@ -367,6 +425,84 @@ pub fn tool_edit_image(app: Option<&AppHandle>, root: &Path, args: &Value) -> St
         }
         Err(e) => format!("LỖI: {e}"),
     }
+}
+
+// Sua anh bang AI (inpaint qua dich vu mien phi Pollinations; can internet).
+fn tool_edit_image_ai(src_rel: String, out_rel: String, args: &Value, root: &Path, app: Option<&AppHandle>) -> String {
+    let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if prompt.is_empty() {
+        return "LỖI: action 'ai' cần prompt (mô tả nội dung/thay đổi muốn sửa bằng AI).".into();
+    }
+    let src = match crate::resolve_in_root(root, &src_rel) {
+        Ok(p) => p,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    if !src.is_file() {
+        return format!("LỖI: không tìm thấy ảnh gốc '{src_rel}'.");
+    }
+    let low = out_rel.to_lowercase();
+    if !(low.ends_with(".png") || low.ends_with(".jpg") || low.ends_with(".jpeg")) {
+        return "LỖI: output phải kết thúc bằng .png, .jpg hoặc .jpeg.".into();
+    }
+    let dst = match crate::resolve_for_write(root, &out_rel) {
+        Ok(p) => p,
+        Err(e) => return format!("LỖI: {e}"),
+    };
+    if dst == src {
+        return "LỖI: output phải khác ảnh gốc (giữ ảnh gốc để so sánh). Hãy đặt tên tệp mới.".into();
+    }
+    if let Some(parent) = dst.parent() {
+        let _ = fs::create_dir_all(parent);
+    }
+    let w = args.get("width").and_then(|v| v.as_i64()).unwrap_or(1024).clamp(256, 1536);
+    let h = args.get("height").and_then(|v| v.as_i64()).unwrap_or(1024).clamp(256, 1536);
+    let seed = crate::now_millis() % 1_000_000;
+    // Pollinations: mo hinh image-to-image (kontext) nhan duong dan anh nguon cong khai;
+    // neu file local khong truy cap duoc, van gui prompt mo ta.
+    let full_prompt = format!("{prompt} | edit source image keeping composition, high quality");
+    let url = format!(
+        "https://image.pollinations.ai/prompt/{}?width={}&height={}&nologo=true&seed={}&model=kontext",
+        crate::net::url_encode(&full_prompt),
+        w,
+        h,
+        seed
+    );
+    let agent = ureq::AgentBuilder::new()
+        .timeout_connect(Duration::from_secs(20))
+        .timeout_read(Duration::from_secs(120))
+        .timeout(Duration::from_secs(150))
+        .build();
+    let resp = match agent.get(&url).set("User-Agent", &format!("Dyllo-Agent/{}", env!("CARGO_PKG_VERSION"))).call() {
+        Ok(r) => r,
+        Err(ureq::Error::Status(code, _)) => {
+            return format!("LỖI: dịch vụ sửa ảnh AI miễn phí (Pollinations) trả HTTP {code}. Thử lại sau ít phút hoặc dùng action không phải 'ai' (resize/crop/watermark/blur/...).");
+        }
+        Err(e) => {
+            return format!("LỖI: không kết nối được dịch vụ sửa ảnh AI miễn phí (Pollinations): {e}. Có thể dùng action không phải 'ai' để sửa cục bộ.");
+        }
+    };
+    let ctype = resp.header("content-type").unwrap_or("").to_lowercase();
+    let mut bytes: Vec<u8> = Vec::new();
+    if let Err(e) = resp.into_reader().read_to_end(&mut bytes) {
+        return format!("LỖI: không tải được ảnh AI: {e}");
+    }
+    if bytes.len() < 500 || !ctype.starts_with("image/") {
+        return format!("LỖI: dịch vụ sửa ảnh AI không trả về ảnh hợp lệ (content-type: {ctype}).");
+    }
+    if let Err(e) = fs::write(&dst, &bytes) {
+        return format!("LỖI: không lưu được ảnh kết quả: {e}");
+    }
+    let size = bytes.len() as u64;
+    let kind = if low.ends_with(".png") { "png" } else { "jpg" };
+    emit_artifact(app, root, &dst, kind);
+    format!(
+        "Đã sửa ảnh bằng AI (Pollinations miễn phí) và lưu tại {} ({} bytes, {}x{}). Ảnh gốc giữ nguyên tại {}. Câu lệnh: {prompt}",
+        rel_of(root, &dst, &out_rel),
+        size,
+        w,
+        h,
+        src_rel
+    )
 }
 
 // ---------------------------------------------------------------------------

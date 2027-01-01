@@ -1,6 +1,6 @@
 // Tao tai lieu Word (.docx), Excel (.xlsx), PDF va slide (.pptx), kem ban xem truoc HTML.
 
-use serde_json::Value;
+use serde_json::{json, Value};
 use std::fs;
 use std::io::Read;
 use std::path::Path;
@@ -41,6 +41,23 @@ pub fn load_preview(preview_file: &Path) -> Result<String, String> {
     })?;
     let v: Value = serde_json::from_str(&raw).map_err(|e| format!("Bản xem trước bị lỗi: {e}"))?;
     Ok(v.get("html").and_then(|h| h.as_str()).unwrap_or("").to_string())
+}
+
+// Luu / doc metadata nguon (tieu de, markdown, sheets, slides...) de sua tai lieu sau nay.
+pub fn save_meta(preview_file: &Path, meta: &Value) -> Result<(), String> {
+    let raw = fs::read_to_string(preview_file).unwrap_or_else(|_| "{}".to_string());
+    let mut v: Value = serde_json::from_str(&raw).unwrap_or_else(|_| json!({}));
+    if !v.is_object() {
+        v = json!({});
+    }
+    v["meta"] = meta.clone();
+    fs::write(preview_file, v.to_string()).map_err(|e| format!("LỖI: không lưu được thông tin tài liệu: {e}"))
+}
+
+pub fn load_meta(preview_file: &Path) -> Option<Value> {
+    let raw = fs::read_to_string(preview_file).ok()?;
+    let v: Value = serde_json::from_str(&raw).ok()?;
+    v.get("meta").cloned()
 }
 
 // ---------------------------------------------------------------------------
@@ -524,6 +541,7 @@ pub fn create_docx(full: &Path, title: &str, content: &str, preview_file: &Path)
     fs::write(full, build_zip(&files)).map_err(|e| format!("LỖI: không ghi được tệp: {e}"))?;
     let html = html_page("docx", &format!("<div class=\"page\">{}</div>", blocks_to_html(&blocks)));
     save_preview(preview_file, &html)?;
+    let _ = save_meta(preview_file, &json!({"kind":"docx","title":t,"content":content}));
     let heads = blocks.iter().filter(|b| matches!(b, Block::H(_, _))).count();
     let tables = blocks.iter().filter(|b| matches!(b, Block::Table(_))).count();
     let paras = blocks.iter().filter(|b| matches!(b, Block::Para(_))).count();
@@ -759,6 +777,7 @@ pub fn create_xlsx(full: &Path, sheets_val: Value, preview_file: &Path) -> Resul
     fs::write(full, build_zip(&all)).map_err(|e| format!("LỖI: không ghi được tệp: {e}"))?;
     let html = html_page("xlsx", &xlsx_preview_html(&sheets));
     save_preview(preview_file, &html)?;
+    let _ = save_meta(preview_file, &json!({"kind":"xlsx","sheets":sheets_val}));
     let total_rows: usize = sheets.iter().map(|s| s.rows.len()).sum();
     Ok(format!("bảng tính Excel ({n} sheet, {total_rows} dòng)"))
 }
@@ -951,6 +970,7 @@ pub fn create_pptx(full: &Path, title: &str, slides_val: Value, preview_file: &P
     fs::write(full, build_zip(&all)).map_err(|e| format!("LỖI: không ghi được tệp: {e}"))?;
     let html = html_page("pptx", &slides_to_html(&slides));
     save_preview(preview_file, &html)?;
+    let _ = save_meta(preview_file, &json!({"kind":"pptx","title":title,"slides":slides_val}));
     Ok(format!("bài trình chiếu PowerPoint ({n} slide)"))
 }
 
@@ -972,6 +992,277 @@ fn file_url(path: &Path) -> String {
     out
 }
 
+// ---------------------------------------------------------------------------
+// Sua tai lieu da tao (.docx, .xlsx, .pptx, .pdf) dua tren metadata sidecar
+// ---------------------------------------------------------------------------
+
+fn replace_all_ci(hay: &str, find: &str, rep: &str) -> String {
+    if find.is_empty() {
+        return hay.to_string();
+    }
+    hay.replace(find, rep)
+}
+
+pub fn edit_document(full: &Path, preview_file: &Path, args: &Value) -> Result<String, String> {
+    let kind = kind_of(full).ok_or_else(|| "LỖI: định dạng tài liệu không được hỗ trợ để sửa (chỉ .docx/.xlsx/.pptx/.pdf).".to_string())?;
+    let op = args.get("op").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+    let meta = load_meta(preview_file).unwrap_or_else(|| json!({"kind": kind}));
+    let changed_desc: String;
+    match kind {
+        "docx" | "pdf" => {
+            let mut title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut content = meta.get("content").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            if title.is_empty() && content.is_empty() {
+                // Danh muc cu chua co meta: doc lai van ban tu tep de khoi phuc.
+                content = crate::docread::extract_text(full).unwrap_or_default();
+            }
+            match op.as_str() {
+                "replace" => {
+                    let find = args.get("find").and_then(|v| v.as_str()).unwrap_or("");
+                    let replace = args.get("replace").and_then(|v| v.as_str()).unwrap_or("");
+                    if find.is_empty() {
+                        return Err("LỖI: thiếu find (nội dung cần thay).".into());
+                    }
+                    let n = content.matches(find).count();
+                    if n == 0 {
+                        return Err(format!("LỖI: không tìm thấy '{find}' trong tài liệu. Hãy dùng replace with_empty_check hoặc đọc lại nội dung."));
+                    }
+                    content = replace_all_ci(&content, find, replace);
+                    if !title.is_empty() {
+                        title = replace_all_ci(&title, find, replace);
+                    }
+                    changed_desc = format!("đã thay {n} chỗ");
+                }
+                "append" => {
+                    let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if text.is_empty() {
+                        return Err("LỖI: thiếu text để thêm vào cuối.".into());
+                    }
+                    if !content.trim().is_empty() {
+                        content.push_str("\n\n");
+                    }
+                    content.push_str(text);
+                    changed_desc = "đã thêm nội dung vào cuối".into();
+                }
+                "prepend" => {
+                    let text = args.get("text").and_then(|v| v.as_str()).unwrap_or("").trim();
+                    if text.is_empty() {
+                        return Err("LỖI: thiếu text để chèn đầu.".into());
+                    }
+                    content = if content.trim().is_empty() { text.to_string() } else { format!("{text}\n\n{content}") };
+                    changed_desc = "đã chèn nội dung vào đầu".into();
+                }
+                "set_title" => {
+                    let t = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                    if t.is_empty() {
+                        return Err("LỖI: thiếu title.".into());
+                    }
+                    title = t;
+                    changed_desc = format!("đã đổi tiêu đề thành '{title}'");
+                }
+                "set_content" => {
+                    let text = args.get("text").or_else(|| args.get("content")).and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                    if text.is_empty() {
+                        return Err("LỖI: thiếu text/content.".into());
+                    }
+                    content = text;
+                    changed_desc = "đã ghi lại toàn bộ nội dung".into();
+                }
+                _ => return Err("LỖI: op phải là replace, append, prepend, set_title hoặc set_content.".into()),
+            }
+            if kind == "docx" {
+                create_docx(full, &title, &content, preview_file)?;
+            } else {
+                create_pdf(full, &title, &content, preview_file)?;
+            }
+        }
+        "xlsx" => {
+            let mut sheets = meta.get("sheets").cloned().unwrap_or_else(|| json!([]));
+            let arr = sheets.as_array_mut().ok_or_else(|| "LỖI: metadata bảng tính không hợp lệ.".to_string())?;
+            match op.as_str() {
+                "set_cell" => {
+                    let sheet_name = args.get("sheet").and_then(|v| v.as_str()).unwrap_or("");
+                    let row = args.get("row").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let col = args.get("col").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    let val = args.get("value").cloned().unwrap_or(Value::Null);
+                    if row == 0 || col == 0 {
+                        return Err("LỖI: row và col tính từ 1 (ví dụ row=2, col=1 cho ô A2).".into());
+                    }
+                    let sh = if sheet_name.trim().is_empty() {
+                        arr.first_mut().ok_or_else(|| "LỖI: bảng tính chưa có sheet nào.".to_string())?
+                    } else {
+                        arr.iter_mut()
+                            .find(|s| s.get("name").and_then(|n| n.as_str()).map(|n| n.eq_ignore_ascii_case(sheet_name.trim())).unwrap_or(false))
+                            .ok_or_else(|| format!("LỖI: không tìm thấy sheet '{sheet_name}'."))?
+                    };
+                    let rows = sh
+                        .get_mut("rows")
+                        .and_then(|r| r.as_array_mut())
+                        .ok_or_else(|| "LỖI: sheet chưa có dữ liệu rows.".to_string())?;
+                    while rows.len() < row {
+                        rows.push(json!([]));
+                    }
+                    if let Some(rarr) = rows[row - 1].as_array_mut() {
+                        while rarr.len() < col {
+                            rarr.push(Value::Null);
+                        }
+                        rarr[col - 1] = val.clone();
+                    } else {
+                        return Err("LỖI: dòng không hợp lệ trong sheet.".into());
+                    }
+                    changed_desc = format!("đã đặt {:?} -> {:?} tại dòng {} cột {}", sh.get("name"), val, row, col);
+                }
+                "add_sheet" => {
+                    let name = args.get("sheet").and_then(|v| v.as_str()).unwrap_or("Sheet mới").trim().to_string();
+                    let rows = args.get("rows").cloned().unwrap_or_else(|| json!([]));
+                    arr.push(json!({"name": name, "rows": rows}));
+                    changed_desc = format!("đã thêm sheet '{name}'");
+                }
+                "replace" => {
+                    let find = args.get("find").and_then(|v| v.as_str()).unwrap_or("");
+                    let replace = args.get("replace").and_then(|v| v.as_str()).unwrap_or("");
+                    if find.is_empty() {
+                        return Err("LỖI: thiếu find.".into());
+                    }
+                    let mut n = 0usize;
+                    for sh in arr.iter_mut() {
+                        if let Some(rows) = sh.get_mut("rows").and_then(|r| r.as_array_mut()) {
+                            for row in rows.iter_mut() {
+                                if let Some(cells) = row.as_array_mut() {
+                                    for cell in cells.iter_mut() {
+                                        if let Some(s) = cell.as_str() {
+                                            if s.contains(find) {
+                                                *cell = json!(replace_all_ci(s, find, replace));
+                                                n += 1;
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(nm) = sh.get("name").and_then(|n| n.as_str()).map(|s| s.to_string()) {
+                            if nm.contains(find) {
+                                sh["name"] = json!(replace_all_ci(&nm, find, replace));
+                            }
+                        }
+                    }
+                    if n == 0 {
+                        return Err(format!("LỖI: không tìm thấy '{find}' trong bảng tính."));
+                    }
+                    changed_desc = format!("đã thay {n} ô");
+                }
+                _ => return Err("LỖI: op cho xlsx phải là set_cell, add_sheet hoặc replace.".into()),
+            }
+            create_xlsx(full, sheets, preview_file)?;
+        }
+        "pptx" => {
+            let mut title = meta.get("title").and_then(|v| v.as_str()).unwrap_or("").to_string();
+            let mut slides = meta.get("slides").cloned().unwrap_or_else(|| json!([]));
+            let arr = slides.as_array_mut().ok_or_else(|| "LỖI: metadata slide không hợp lệ.".to_string())?;
+            match op.as_str() {
+                "replace" => {
+                    let find = args.get("find").and_then(|v| v.as_str()).unwrap_or("");
+                    let replace = args.get("replace").and_then(|v| v.as_str()).unwrap_or("");
+                    if find.is_empty() {
+                        return Err("LỖI: thiếu find.".into());
+                    }
+                    let mut n = 0usize;
+                    for sl in arr.iter_mut() {
+                        if let Some(st) = sl.get("title").and_then(|x| x.as_str()).map(|s| s.to_string()) {
+                            if st.contains(find) {
+                                sl["title"] = json!(replace_all_ci(&st, find, replace));
+                                n += 1;
+                            }
+                        }
+                        if let Some(bs) = sl.get_mut("bullets").and_then(|x| x.as_array_mut()) {
+                            for b in bs.iter_mut() {
+                                if let Some(s) = b.as_str() {
+                                    if s.contains(find) {
+                                        *b = json!(replace_all_ci(s, find, replace));
+                                        n += 1;
+                                    }
+                                }
+                            }
+                        }
+                        if let Some(c) = sl.get("content").and_then(|x| x.as_str()).map(|s| s.to_string()) {
+                            if c.contains(find) {
+                                sl["content"] = json!(replace_all_ci(&c, find, replace));
+                                n += 1;
+                            }
+                        }
+                    }
+                    if n == 0 {
+                        return Err(format!("LỖI: không tìm thấy '{find}' trong slide."));
+                    }
+                    changed_desc = format!("đã thay {n} chỗ");
+                }
+                "set_slide" => {
+                    let idx = args.get("slide").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    if idx == 0 || idx > arr.len() + 1 {
+                        return Err(format!("LỖI: slide phải từ 1 đến {}.", arr.len() + 1));
+                    }
+                    let mut item = serde_json::Map::new();
+                    if let Some(t) = args.get("title").and_then(|v| v.as_str()) {
+                        item.insert("title".into(), json!(t));
+                    }
+                    if let Some(b) = args.get("bullets").and_then(|v| v.as_array()) {
+                        item.insert("bullets".into(), Value::Array(b.clone()));
+                    }
+                    if let Some(c) = args.get("content").and_then(|v| v.as_str()) {
+                        item.insert("content".into(), json!(c));
+                    }
+                    if item.is_empty() {
+                        return Err("LỖI: cần title, bullets hoặc content cho slide.".into());
+                    }
+                    if idx <= arr.len() {
+                        arr[idx - 1] = Value::Object(item);
+                        changed_desc = format!("đã sửa slide {idx}");
+                    } else {
+                        if !item.contains_key("title") {
+                            item.insert("title".into(), json!("(Không tiêu đề)"));
+                        }
+                        arr.push(Value::Object(item));
+                        changed_desc = format!("đã thêm slide {}", arr.len());
+                    }
+                }
+                "add_slide" => {
+                    let title_s = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                    let bullets = args.get("bullets").cloned().unwrap_or_else(|| json!([]));
+                    let content = args.get("content").and_then(|v| v.as_str()).unwrap_or("");
+                    if title_s.is_empty() && bullets.as_array().map(|a| a.is_empty()).unwrap_or(true) && content.trim().is_empty() {
+                        return Err("LỖI: cần title, bullets hoặc content cho slide mới.".into());
+                    }
+                    arr.push(json!({"title": title_s, "bullets": bullets, "content": content}));
+                    changed_desc = format!("đã thêm slide {}", arr.len());
+                }
+                "delete_slide" => {
+                    let idx = args.get("slide").and_then(|v| v.as_u64()).unwrap_or(0) as usize;
+                    if idx == 0 || idx > arr.len() {
+                        return Err(format!("LỖI: slide phải từ 1 đến {}.", arr.len()));
+                    }
+                    if arr.len() <= 1 {
+                        return Err("LỖI: không thể xoá slide duy nhất còn lại.".into());
+                    }
+                    arr.remove(idx - 1);
+                    changed_desc = format!("đã xoá slide {idx}");
+                }
+                "set_title" => {
+                    let t = args.get("title").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+                    if t.is_empty() {
+                        return Err("LỖI: thiếu title.".into());
+                    }
+                    title = t;
+                    changed_desc = format!("đã đổi tiêu đề bộ slide thành '{title}'");
+                }
+                _ => return Err("LỖI: op cho pptx phải là replace, set_slide, add_slide, delete_slide hoặc set_title.".into()),
+            }
+            create_pptx(full, &title, slides, preview_file)?;
+        }
+        _ => return Err("LỖI: định dạng không hỗ trợ sửa.".into()),
+    }
+    Ok(format!("Đã sửa tài liệu {kind} ({changed_desc}). Bản xem trước đã được cập nhật."))
+}
+
 pub fn create_pdf(full: &Path, title: &str, content: &str, preview_file: &Path) -> Result<String, String> {
     let mut blocks = parse_blocks(content);
     let t = title.trim();
@@ -985,6 +1276,7 @@ pub fn create_pdf(full: &Path, title: &str, content: &str, preview_file: &Path) 
         return Err("LỖI: nội dung PDF trống".into());
     }
     let html = html_page("pdf", &format!("<div class=\"page\">{}</div>", blocks_to_html(&blocks)));
+    let _ = save_meta(preview_file, &json!({"kind":"pdf","title":t,"content":content}));
     let browser = crate::net::find_browser().ok_or_else(|| "LỖI: không tìm thấy Chrome/Edge trên máy để tạo PDF.".to_string())?;
     let stamp = now_ms();
     let tmp = std::env::temp_dir().join(format!("dyllo-pdf-{stamp}"));
@@ -1049,4 +1341,63 @@ pub fn create_pdf(full: &Path, title: &str, content: &str, preview_file: &Path) 
     save_preview(preview_file, &html)?;
     let kb = (size + 1023) / 1024;
     Ok(format!("tài liệu PDF ({kb} KB)"))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn edit_docx_replace_append() {
+        let dir = std::env::temp_dir().join(format!("dyllo-docedit-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let full = dir.join("t.docx");
+        let side = dir.join("t.preview.json");
+        create_docx(&full, "Tiêu đề", "Xin chào thế giới\n\n- ý một", &side).unwrap();
+        assert!(full.is_file());
+        edit_document(&full, &side, &json!({"op":"replace","find":"thế giới","replace":"Dyllo"})).unwrap();
+        let m = load_meta(&side).unwrap();
+        assert!(m["content"].as_str().unwrap().contains("Xin chào Dyllo"));
+        edit_document(&full, &side, &json!({"op":"append","text":"## Mục mới"})).unwrap();
+        let m2 = load_meta(&side).unwrap();
+        assert!(m2["content"].as_str().unwrap().contains("Mục mới"));
+        let prev = load_preview(&side).unwrap();
+        assert!(prev.contains("Dyllo"));
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_xlsx_set_cell_and_sheet() {
+        let dir = std::env::temp_dir().join(format!("dyllo-xlsedit-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let full = dir.join("s.xlsx");
+        let side = dir.join("s.preview.json");
+        create_xlsx(&full, json!([{"name":"DS","rows":[["Tên","Giá"],["A",1]]}]), &side).unwrap();
+        edit_document(&full, &side, &json!({"op":"set_cell","row":2,"col":2,"value":99})).unwrap();
+        let m = load_meta(&side).unwrap();
+        assert_eq!(m["sheets"][0]["rows"][1][1], 99);
+        edit_document(&full, &side, &json!({"op":"add_sheet","sheet":"Phụ","rows":[["x"]]})).unwrap();
+        let m2 = load_meta(&side).unwrap();
+        assert_eq!(m2["sheets"].as_array().unwrap().len(), 2);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn edit_pptx_slide_ops() {
+        let dir = std::env::temp_dir().join(format!("dyllo-pptxedit-test-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        let full = dir.join("p.pptx");
+        let side = dir.join("p.preview.json");
+        create_pptx(&full, "Deck", json!([{"title":"S1","bullets":["a","b"]}]), &side).unwrap();
+        edit_document(&full, &side, &json!({"op":"add_slide","title":"S2","bullets":["x"]})).unwrap();
+        edit_document(&full, &side, &json!({"op":"replace","find":"S1","replace":"Slide 1"})).unwrap();
+        let m = load_meta(&side).unwrap();
+        let arr = m["slides"].as_array().unwrap();
+        assert_eq!(arr.len(), 2);
+        assert_eq!(arr[0]["title"], "Slide 1");
+        let _ = fs::remove_dir_all(&dir);
+    }
 }

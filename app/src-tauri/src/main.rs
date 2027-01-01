@@ -1,5 +1,5 @@
-// Dyllo Agent - app desktop (Tauri + WebView2).
-// Loi agent, cong cu va goi API nam trong lib.rs; file nay chi mo cua so.
+// Dyllo Agent - app desktop (Tauri + WebView2) va CLI.
+// Loi agent, cong cu va goi API nam trong lib.rs; CLI nam trong cli.rs.
 
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 

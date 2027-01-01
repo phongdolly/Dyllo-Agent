@@ -44,6 +44,10 @@ Dyllo Agent có thể:
 - Agent **reviewer** độc lập (`spawn_subagent(role="reviewer")`): tự rà bảo mật/lỗi kiến trúc/thay đổi sau khi sửa mã (mặc định bật **Tự rà soát** trong Cài đặt), chỉ đọc + chạy kiểm tra, không sửa tệp
 - **Tác vụ định kỳ** (lịch cron/timer trong app): tạo/sửa/bật/tắt/chạy ngay/xoá trong **Cài đặt → TÁC VỤ ĐỊNH KỲ** hoặc công cụ `schedule_task`, `list_scheduled_tasks`, `cancel_scheduled_task`; chạy ngầm kể cả khi app ở khay
 - **Index toàn repo** (`repo_index`): tổng quan cấu trúc, phân bố ngôn ngữ, tóm tắt tệp và liệt kê hàm/struct/class trong mã để agent nắm dự án nhanh
+- **Sửa ảnh nâng cao**: `edit_image` thêm hiệu ứng `sharp` (làm nét), `blur`, `border`, `watermark` (chữ), `overlay` (phủ màu trong suốt) và action `ai` (sửa ảnh bằng AI qua dịch vụ miễn phí Pollinations, cần mạng)
+- **Trình sửa tài liệu**: công cụ `edit_document` và nút **Sửa** trong khung xem trước để sửa trực tiếp Word/Excel/PowerPoint/PDF đã tạo (thay chữ, thêm nội dung, đổi tiêu đề, sửa ô Excel, thêm/sửa/xoá slide); tự tạo lại tệp và bản xem trước
+- **OAuth hướng dẫn 1 nút**: nút **Hướng dẫn 1 nút / Đăng nhập 1 nút** mở trang tạo ứng dụng, chép sẵn Redirect URI, hướng dẫn từng bước và tự mở trang đăng nhập sau khi lưu Client ID/Secret
+- **CLI `dyllo`**: gọi `Dyllo Agent.exe --help`, `--version`, `status`, `doctor`, `models`, `ask "<câu hỏi>"`, `chat-list`, `chat-delete <id>`, `open-config`, `ping`
 
 ## Hướng dẫn dự án (`AGENTS.md`)
 
@@ -63,6 +67,17 @@ Trước khi ghi, sửa, tạo tài liệu, đổi tên hay xoá tệp, Dyllo Ag
 - Mở tab **THAY ĐỔI** ở bảng bên phải để xem danh sách tệp agent đã sửa/tạo trong cuộc trò chuyện, kèm `+`/`−`. Bấm vào tệp để xem diff đỏ/xanh từng dòng (số dòng cũ/mới, dòng thêm màu xanh, dòng xoá màu đỏ, dấu `...` cho đoạn giữa được lược).
 - Mỗi tệp có nút ✓ **Chấp nhận** (giữ thay đổi, xoá khỏi danh sách chờ) và ✕ **Từ chối** (khôi phục tệp về trước khi sửa, hoặc xoá nếu là tệp mới tạo). Nút **Xem tệp** mở nội dung đầy đủ; nếu tệp đã bị sửa tiếp sau đó, app báo rõ trên tệp đó.
 - Bật **Cài đặt → DUYỆT THAY ĐỔI TỆP** để mỗi lần agent gọi `write_file`, `replace_in_file`, `move_path` sẽ hiện hộp thoại **Dyllo Agent hỏi** kèm diff đỏ/xanh trước khi ghi lên đĩa (kể cả khi đã bật **Tự chạy lệnh**). Bỏ qua sẽ từ chối thao tác đó.
+
+## Trình sửa tài liệu và sửa ảnh AI (Đợt 3)
+
+- **Sửa tài liệu `edit_document`**: mở tệp `.docx`/`.xlsx`/`.pptx`/`.pdf` đã tạo bằng Dyllo rồi gửi `op` thích hợp:
+  - Word/PDF: `replace` (`find`, `replace`), `append`/`prepend` (`text`), `set_title` (`title`), `set_content` (`content`).
+  - Excel: `set_cell` (`sheet?`, `row`, `col` từ 1, `value`), `add_sheet` (`sheet`, `rows`), `replace`.
+  - PowerPoint: `replace`, `set_slide` (`slide` từ 1, `title`/`bullets`/`content`), `add_slide`, `delete_slide`, `set_title`.
+  - Trong khung xem trước của app còn có nút **Sửa** để nhập JSON nhanh. Mỗi lần sửa tệp và bản xem trước được tạo lại; hỗ trợ hoàn tác như các tệp khác.
+- **Sửa ảnh `edit_image`**: ngoài `resize`, `crop`, `rotate`, `grayscale`, có thêm `sharp` (width = mức 10..30), `blur` (width = bán kính 1..40), `border` (width, height = mã màu hex), `watermark` (`text`), `overlay` (width = độ đục 1..100, height = mã màu) và `ai` (`prompt`, gọi dịch vụ Pollinations miễn phí, cần internet).
+- **OAuth 1 nút**: trong **Cài đặt → KẾT NỐI ỨNG DỤNG (OAUTH)**, bấm **Hướng dẫn 1 nút** để mở trang tạo ứng dụng + hiện Redirect URI (có nút sao chép) + các bước; sau khi dán Client ID/Secret bấm **Lưu & Kết nối** để tự mở trang đăng nhập ngay.
+- **CLI**: chạy `"Dyllo Agent.exe" --help` từ terminal (PowerShell/cmd). Lệnh `ask` gọi agent một lượt trong thư mục hiện tại, hỗ trợ `--cwd`, `--model`, `--max-iter`, `--json`; các thao tác cần giao diện/đồng ý (xóa tệp, lệnh shell, chuột/bàn phím, đăng web) sẽ tự chặn và báo rõ trong CLI.
 
 ## Agent reviewer và tác vụ định kỳ (Đợt 2)
 
@@ -245,7 +260,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.24.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.25.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -348,7 +363,7 @@ Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
 - App dùng thêm dịch vụ ảnh miễn phí Pollinations khi tạo ảnh (chỉ gửi câu lệnh mô tả ảnh tới `image.pollinations.ai`)
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.24.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.25.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

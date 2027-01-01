@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 use tauri::{AppHandle, Emitter, Manager, State};
 
 mod artifacts;
+mod cli;
 mod docread;
 mod github;
 mod git;
@@ -33,7 +34,7 @@ mod sites;
 mod templates;
 mod uia;
 
-const VERSION: &str = "1.24.0";
+const VERSION: &str = "1.25.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -168,7 +169,7 @@ impl Default for Config {
     }
 }
 
-fn config_dir() -> PathBuf {
+pub(crate) fn config_dir() -> PathBuf {
     match std::env::var("APPDATA") {
         Ok(v) if !v.trim().is_empty() => PathBuf::from(v).join("Dyllo Agent"),
         _ => PathBuf::from("."),
@@ -313,7 +314,7 @@ pub(crate) fn unprotect_key(stored: &str) -> String {
     stored.to_string()
 }
 
-fn load_config() -> Config {
+pub(crate) fn load_config() -> Config {
     let mut cfg = Config::default();
     let mut needs_encrypt = false;
     if let Ok(raw) = fs::read_to_string(config_path()) {
@@ -1314,7 +1315,7 @@ fn model_takes_reasoning(model: &str) -> bool {
         .any(|k| l.contains(k))
 }
 
-fn chat_completion(app: Option<&AppHandle>, cfg: &Config, messages: &[Value], tools: Option<Value>) -> Result<(Value, String), String> {
+pub(crate) fn chat_completion(app: Option<&AppHandle>, cfg: &Config, messages: &[Value], tools: Option<Value>) -> Result<(Value, String), String> {
     if cfg.model != "auto" {
         let r = call_model(cfg, &cfg.model, messages, tools, &cfg.reasoning)?;
         return Ok((r, cfg.model.clone()));
@@ -1711,7 +1712,7 @@ fn compact_history(cfg: &Config, history: Vec<Value>, _current_text: &str) -> (V
     (kept, true)
 }
 
-fn fetch_models_impl(cfg: &Config) -> Result<Vec<String>, String> {
+pub(crate) fn fetch_models_impl(cfg: &Config) -> Result<Vec<String>, String> {
     let data = api_request(cfg, "GET", "/models", None, 60)?;
     let items = data.get("data").cloned().unwrap_or_else(|| data.clone());
     let mut ids: Vec<String> = Vec::new();
@@ -1770,7 +1771,7 @@ fn model_price(cfg: &Config, model: &str) -> Option<(f64, f64)> {
 // Cong cu
 // ---------------------------------------------------------------------------
 
-fn tools(_root: &Path) -> Value {
+pub(crate) fn tools(_root: &Path) -> Value {
     let base = json!([
         {
             "type": "function",
@@ -2364,6 +2365,33 @@ fn tools(_root: &Path) -> Value {
 // Cong cu bo sung: dieu khien may tinh, mau du an, GitHub Pages, trang chia se, xuat PDF.
 fn extra_tools() -> Vec<Value> {
     let mut v = vec![
+        json!({
+            "type": "function",
+            "function": {
+                "name": "edit_document",
+                "description": "Edit an existing Word (.docx), Excel (.xlsx), PowerPoint (.pptx) or PDF document that was created with Dyllo (has preview data). Ops: docx/pdf: 'replace' (find/replace), 'append' (text), 'prepend' (text), 'set_title' (title), 'set_content' (content/content). xlsx: 'set_cell' (sheet?, row 1-based, col 1-based, value), 'add_sheet' (sheet, rows), 'replace' (find/replace). pptx: 'replace' (find/replace), 'set_slide' (slide 1-based, title/bullets/content), 'add_slide' (title, bullets/content), 'delete_slide' (slide), 'set_title' (title). The file and its preview are updated automatically.",
+                "parameters": {
+                    "type": "object",
+                    "properties": {
+                        "path": {"type": "string", "description": "Document path relative to working directory (.docx/.xlsx/.pptx/.pdf)."},
+                        "op": {"type": "string", "enum": ["replace", "append", "prepend", "set_title", "set_content", "set_cell", "add_sheet", "set_slide", "add_slide", "delete_slide"], "description": "Edit operation."},
+                        "find": {"type": "string", "description": "replace: text to find."},
+                        "replace": {"type": "string", "description": "replace: replacement text."},
+                        "text": {"type": "string", "description": "append/prepend: text to add."},
+                        "content": {"type": "string", "description": "set_content/set_slide: body text."},
+                        "title": {"type": "string", "description": "set_title/set_slide/add_slide: title."},
+                        "sheet": {"type": "string", "description": "xlsx: sheet name (default first sheet for set_cell; new sheet name for add_sheet)."},
+                        "row": {"type": "integer", "description": "xlsx set_cell: row number starting at 1."},
+                        "col": {"type": "integer", "description": "xlsx set_cell: column number starting at 1."},
+                        "value": {"description": "xlsx set_cell: cell value (text, number, boolean)."},
+                        "rows": {"type": "array", "description": "xlsx add_sheet: array of rows of cells."},
+                        "slide": {"type": "integer", "description": "pptx set_slide/delete_slide: slide number starting at 1."},
+                        "bullets": {"type": "array", "items": {"type": "string"}, "description": "pptx: bullet list for the slide."}
+                    },
+                    "required": ["path", "op"]
+                }
+            }
+        }),
         json!({
             "type": "function",
             "function": {
@@ -2968,18 +2996,20 @@ fn media_tools() -> Vec<Value> {
             "type": "function",
             "function": {
                 "name": "edit_image",
-                "description": "Edit an existing image file on this PC (no AI, works offline) and save the result as a new file. Actions: resize (width and/or height, keep aspect if one is 0), crop (x, y, width, height), rotate (angle 90, 180 or 270 clockwise), grayscale. Output must differ from the source image.",
+                "description": "Edit an existing image file and save the result as a new file. Offline actions: resize (width and/or height, keep aspect if one is 0), crop (x, y, width, height), rotate (angle 90, 180 or 270 clockwise), grayscale, sharp (amount via width 10..30, default 16), blur (radius via width 1..40), border (width, height color hex), watermark (text, width=font scale optional), overlay (width=opacity 1..100, height color hex 000000). AI action 'ai' uses free Pollinations image service with prompt (needs internet) for AI image editing. Output must differ from the source image.",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "path": {"type": "string", "description": "Source image path relative to the working directory (png, jpg, jpeg)."},
                         "output": {"type": "string", "description": "Output image path relative to the working directory, ending in .png or .jpg. Must differ from path."},
-                        "action": {"type": "string", "enum": ["resize", "crop", "rotate", "grayscale"], "description": "Edit action. Default resize."},
-                        "width": {"type": "integer", "description": "resize/crop: width in pixels."},
-                        "height": {"type": "integer", "description": "resize/crop: height in pixels."},
+                        "action": {"type": "string", "enum": ["resize", "crop", "rotate", "grayscale", "sharp", "blur", "border", "watermark", "overlay", "ai"], "description": "Edit action. Default resize."},
+                        "prompt": {"type": "string", "description": "For action 'ai': description of the edit/change requested."},
+                        "width": {"type": "integer", "description": "resize/crop: width in pixels. sharp: 10..30. blur: radius. border: border width. watermark: optional scale. overlay: opacity 1..100."},
+                        "height": {"type": "integer", "description": "resize/crop: height in pixels. border/overlay: color hex (e.g. 1F3864)."},
                         "x": {"type": "integer", "description": "crop: left offset in pixels (default 0)."},
                         "y": {"type": "integer", "description": "crop: top offset in pixels (default 0)."},
-                        "angle": {"type": "integer", "description": "rotate: 90 (default), 180 or 270 degrees clockwise."}
+                        "angle": {"type": "integer", "description": "rotate: 90 (default), 180 or 270 degrees clockwise."},
+                        "text": {"type": "string", "description": "For action 'watermark': text to draw."}
                     },
                     "required": ["path", "output"]
                 }
@@ -3460,14 +3490,14 @@ fn project_instructions(root: &Path) -> Option<(String, String)> {
     None
 }
 
-fn system_prompt(root: &Path) -> String {
+pub(crate) fn system_prompt(root: &Path) -> String {
     let skills = skills_prompt(root);
     let mut p = format!(
         "You are Dyllo Agent, a coding agent running on the user's computer (Windows).\nWorking directory: {}\n\nYou help the user with files, code, shell commands, web research and web pages.\nRules:\n- Inspect the working directory and files with tools before you change anything.\n- All file paths are relative to the working directory.\n- Keep changes small and focused. Never touch files outside the working directory.\n- Before you run a shell command, say briefly what the command does.\n- After you act, tell the user briefly what you did and what you checked.\n- Reply in the same language as the user.\n- To look something up on the internet, use web_search, then fetch_url on good links.\n- To check or test a web page you built or a site: for a quick one-shot check use browser_preview (screenshot + rendered text); for interactive checks use the controlled Chrome tools: browser_navigate, then browser_click / browser_type / browser_scroll one action per turn, and call browser_screenshot after each change (the screenshot is sent to you as an image so you can see the page). Use browser_open when the user should see the page in their own browser. Call browser_close when finished with the controlled browser.\n- For a big or independent sub-task, call spawn_subagent with a complete task and a role: general (all tools), researcher (web research only), tester (read and run checks, no edits), reader (read files only). Calls in the same turn run in parallel.\n- You can call several independent tools in the SAME turn; they run in parallel. Group independent reads, searches and checks together. Do not put steps that depend on each other (for example create a file then run it) in one turn; do them turn by turn.\n- For long-running processes (dev servers, watchers, servers, big builds), use start_background_command instead of run_command. It returns an id like bg1. Use read_background_output to read its output (with wait_seconds to wait for new output), list_background_commands to see all, and stop_background_command to stop it. Tell the user the background id. If a background program waits for input (prompt, REPL), send a line with send_background_input(id, input).\n- When requirements are unclear or you need the user to choose, call ask_user with 2-6 short clear options instead of guessing. Do not ask trivial questions.\n- For multi-step work, call update_plan early with a short task list and keep it updated with update_plan as steps start or finish (pending, in_progress, done).\n- To find something in earlier chats, use search_chats with keywords; call read_chat with a chat id when you need more.\n- To make a picture, use create_image with a detailed English prompt and a .jpg path. It uses a free image service (meoai.top has no image API); tell the user the image is AI-generated by that free service.\n- When you change code: after editing, call review_changes to inspect your diff, then call run_checks (or run the project's build/test command) to verify. If a check fails, read the error, fix the cause, then review and run the check again. Repeat until it passes. Do not say a code change is done before you checked it. If the project has tests for the code you changed, run them. If the project has no check at all, say clearly what you tried and what the user should run.\n- Never hide or skip a failing check. Never delete tests or make checks weaker just to make them pass. If a check fails because of something you cannot fix, tell the user the exact error.\n- To create documents for the user, use create_document (Word .docx), create_spreadsheet (Excel .xlsx), create_pdf (PDF) or create_slides (PowerPoint .pptx). Put files in the working directory with clear names and write real, complete content (not placeholders). The app opens a preview frame automatically. Tell the user the file path.\n- To read another saved chat thread, call list_chats to see ids and titles, then read_chat with the id (optional limit). Use it when the user mentions something from a different chat.\n- The user can define automatic rules in rules.json (config folder) or .dyllo/rules.json (project). Rules run before or after a tool call and may block the action or add notes/output. If a tool result says it was blocked by a rule (bị chặn bởi luật), respect the rule, do not try to bypass it, and tell the user.\n- Use search_code to find text in the project and find_files to find files by name pattern before reading many files one by one.\n- Use move_path to rename or move a file and delete_path to delete a file. delete_path always asks the user; if the user refuses, do not try another way to delete it.\n- Attached PDF, Word (.docx), Excel (.xlsx) and PowerPoint (.pptx) files have their text extracted and included in the message; if extraction fails, tell the user what to do.\n- Tools named mcp__<server>__<tool> come from MCP servers and work like normal tools.\n\nSkills:\n{}\n",
         root.display(),
         skills
     );
-    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n- Windows apps without screenshots: use ui_windows to find a window, ui_tree to read its buttons and edit boxes (with indexes), then ui_click(index) / ui_set_text(index, text) / ui_activate(title). The user must confirm ui_click and ui_set_text; call ui_tree again after each action to check the result. Use ui_* before falling back to pixel coordinates pc_*.\n- Admin rights: run_as_admin(command) runs PowerShell elevated after user confirmation; Windows shows a UAC prompt that the user must approve. Use it only when the task really needs admin rights.\n- Third-party services: call find_service(query) and service_guide(name) to pick and guide the user through sign-up (open the page with browser_open), then add keys to .env. Dyllo cannot create service accounts for the user.\n- Quick public web link: publish_site(folder) serves a static folder through the built-in server/tunnel; list_sites, unpublish_site(id).\n- Sync global skills across machines with sync_skills(action: push|pull) using a private GitHub Gist.\n- Sounds: create_sound(path, kind, seconds) for sound effects, create_music(path, mood, seconds) for simple background music; edit_video(input, output, start, duration, scale_width, speed, mute, audio, subtitles) to trim, resize, change speed, add voiceover or burn .srt subtitles.\n- Git: use git_status and git_diff (read-only) to inspect the repository. git_branch lists or creates/switches branches, git_commit stages all changes and commits, git_create_pr pushes the current branch and opens a Pull Request with gh CLI. Mutating Git tools ALWAYS ask the user to confirm first; if they deny, do not try another way.\n- Project overview: call repo_index(detail=\"summary\") at the start of a large task to see structure, and detail=\"symbols\" to find functions/structs/classes before searching file by file.\n- Scheduled tasks: schedule_task creates a recurring background task (interval_minutes or daily_time HH:MM), list_scheduled_tasks shows them, cancel_scheduled_task deletes one. Only create scheduled tasks when the user asks for periodic/recurring work. When you think the user should review changes independently, you can call spawn_subagent(task, role=\"reviewer\") for a read-only security/architecture review.\n");
+    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n- Windows apps without screenshots: use ui_windows to find a window, ui_tree to read its buttons and edit boxes (with indexes), then ui_click(index) / ui_set_text(index, text) / ui_activate(title). The user must confirm ui_click and ui_set_text; call ui_tree again after each action to check the result. Use ui_* before falling back to pixel coordinates pc_*.\n- Admin rights: run_as_admin(command) runs PowerShell elevated after user confirmation; Windows shows a UAC prompt that the user must approve. Use it only when the task really needs admin rights.\n- Third-party services: call find_service(query) and service_guide(name) to pick and guide the user through sign-up (open the page with browser_open), then add keys to .env. Dyllo cannot create service accounts for the user.\n- Quick public web link: publish_site(folder) serves a static folder through the built-in server/tunnel; list_sites, unpublish_site(id).\n- Sync global skills across machines with sync_skills(action: push|pull) using a private GitHub Gist.\n- Sounds: create_sound(path, kind, seconds) for sound effects, create_music(path, mood, seconds) for simple background music; edit_video(input, output, start, duration, scale_width, speed, mute, audio, subtitles) to trim, resize, change speed, add voiceover or burn .srt subtitles.\n- Image editing: edit_image supports resize, crop, rotate, grayscale, sharp, blur, border, watermark (text), overlay and action 'ai' with prompt (AI inpaint via free Pollinations, shows AI result).\n- Document editing: after creating .docx/.xlsx/.pptx/.pdf, you can revise them with edit_document (replace/append/prepend/set_title/set_content, xlsx set_cell/add_sheet, pptx set_slide/add_slide/delete_slide). Previews update automatically.\n- Git: use git_status and git_diff (read-only) to inspect the repository. git_branch lists or creates/switches branches, git_commit stages all changes and commits, git_create_pr pushes the current branch and opens a Pull Request with gh CLI. Mutating Git tools ALWAYS ask the user to confirm first; if they deny, do not try another way.\n- Project overview: call repo_index(detail=\"summary\") at the start of a large task to see structure, and detail=\"symbols\" to find functions/structs/classes before searching file by file.\n- Scheduled tasks: schedule_task creates a recurring background task (interval_minutes or daily_time HH:MM), list_scheduled_tasks shows them, cancel_scheduled_task deletes one. Only create scheduled tasks when the user asks for periodic/recurring work. When you think the user should review changes independently, you can call spawn_subagent(task, role=\"reviewer\") for a read-only security/architecture review.\n");
     if let Some((rel, text)) = project_instructions(root) {
         p.push_str(&format!("\n\nProject instructions from {rel} (follow these for this project):\n{text}\n"));
     }
@@ -5399,6 +5429,10 @@ fn artifact_full_path(root: &Path, name: &str, args: &Value) -> Result<PathBuf, 
         "create_pdf" => "pdf",
         "create_slides" => "pptx",
         "create_image" => "jpg",
+        "edit_document" => {
+            let p = args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_lowercase();
+            if p.ends_with(".xlsx") { "xlsx" } else if p.ends_with(".pptx") { "pptx" } else if p.ends_with(".pdf") { "pdf" } else { "docx" }
+        }
         _ => return Err("LỖI: công cụ không hỗ trợ".into()),
     };
     let mut path = args
@@ -6553,7 +6587,7 @@ fn tool_export_pdf(root: &Path, args: &Value) -> String {
     )
 }
 
-fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
+pub(crate) fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &str, args: &Value, auto_approve: bool) -> String {
     let s = |k: &str| args.get(k).and_then(|v| v.as_str()).unwrap_or("").to_string();
     match name {
         "list_dir" => tool_list_dir(root, &s("path")),
@@ -6590,6 +6624,30 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
             }
         }
         "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" => tool_create_artifact(app, root, name, args),
+        "edit_document" => {
+            let p = s("path");
+            let full = match resolve_in_root(root, &p) {
+                Ok(f) => f,
+                Err(e) => return format!("LỖI: {e}"),
+            };
+            if !full.is_file() {
+                return format!("LỖI: không tìm thấy tài liệu '{p}'.");
+            }
+            if artifacts::kind_of(&full).is_none() {
+                return "LỖI: chỉ sửa được .docx, .xlsx, .pptx hoặc .pdf do Dyllo tạo.".into();
+            }
+            let sidecar = artifact_sidecar(&full);
+            match artifacts::edit_document(&full, &sidecar, args) {
+                Ok(msg) => {
+                    let rel = full.strip_prefix(root).map(|r| r.to_string_lossy().replace('\\', "/")).unwrap_or_else(|_| p.clone());
+                    let size = fs::metadata(&full).map(|m| m.len()).unwrap_or(0);
+                    let kind = artifacts::kind_of(&full).unwrap_or("docx");
+                    emit(app, json!({"type": "artifact", "path": rel, "kind": kind, "size": size}));
+                    format!("{msg} Tệp: {rel} ({size} bytes).")
+                }
+                Err(e) => e,
+            }
+        }
         "run_checks" => tool_run_checks(app, state, root, auto_approve),
         "git_status" => git::status_text(root),
         "git_diff" => git::diff_text(root, args.get("path").and_then(|v| v.as_str())),
@@ -7259,7 +7317,7 @@ fn exec_tool_effect(app: Option<&AppHandle>, state: &AppState, root: &Path, name
                 undo_targets.push((dst, false, None));
             }
         }
-        "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" | "create_image" => {
+        "create_document" | "create_spreadsheet" | "create_pdf" | "create_slides" | "create_image" | "edit_document" => {
             if let Ok(full) = artifact_full_path(root, name, targs) {
                 let (existed, before) = capture_file_before(&full);
                 if !existed || before.is_some() {
@@ -8247,6 +8305,11 @@ fn oauth_connect(key: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn oauth_guided(key: String, open_console: Option<bool>) -> Result<Value, String> {
+    oauth::guided_start(&key, open_console.unwrap_or(false))
+}
+
+#[tauri::command]
 fn oauth_disconnect(key: String) -> Result<Value, String> {
     oauth::disconnect(&key)
 }
@@ -8341,6 +8404,31 @@ fn preview_document(state: State<'_, AppState>, path: String) -> Result<Value, S
     let kind = artifacts::kind_of(&full).ok_or_else(|| "Định dạng này không có khung xem trước.".to_string())?;
     let html = artifacts::load_preview(&artifact_sidecar(&full))?;
     Ok(json!({"kind": kind, "html": html}))
+}
+
+#[tauri::command]
+fn edit_document(state: State<'_, AppState>, args: Value) -> Result<Value, String> {
+    let root = current_root(&state);
+    let path = args.get("path").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+    if path.is_empty() {
+        return Err("Thiếu đường dẫn tài liệu.".into());
+    }
+    let full = resolve_in_root(&root, &path)?;
+    if !full.is_file() {
+        return Err(format!("Không tìm thấy tài liệu '{path}'."));
+    }
+    if artifacts::kind_of(&full).is_none() {
+        return Err("Chỉ sửa được tệp .docx, .xlsx, .pptx hoặc .pdf.".into());
+    }
+    let sidecar = artifact_sidecar(&full);
+    let msg = artifacts::edit_document(&full, &sidecar, &args)?;
+    let rel = full
+        .strip_prefix(&root)
+        .map(|r| r.to_string_lossy().replace('\\', "/"))
+        .unwrap_or_else(|_| path.clone());
+    let html = artifacts::load_preview(&sidecar).unwrap_or_default();
+    let kind = artifacts::kind_of(&full).unwrap_or("docx");
+    Ok(json!({"ok": true, "path": rel, "kind": kind, "message": msg, "html": html}))
 }
 
 #[tauri::command]
@@ -9005,6 +9093,11 @@ async fn pick_directory(app: AppHandle) -> Result<Option<String>, String> {
 
 #[cfg_attr(mobile, tauri::mobile_entry_point)]
 pub fn run() {
+    // CLI mode: neu goi kem tham so dieu khien tu terminal, chay CLI roi thoat (khong mo cua so).
+    let args: Vec<String> = std::env::args().skip(1).collect();
+    if cli::is_cli_invocation(&args) {
+        std::process::exit(cli::run(&args));
+    }
     let cfg = load_config();
     let mut root = if cfg.root.trim().is_empty() { home_dir() } else { PathBuf::from(cfg.root.trim()) };
     root = root.canonicalize().unwrap_or_else(|_| home_dir());
@@ -9124,6 +9217,7 @@ pub fn run() {
             list_dir,
             read_text_file,
             preview_document,
+            edit_document,
             send_message,
             stop_agent,
             stop_subagent,
@@ -9150,6 +9244,7 @@ pub fn run() {
             oauth_status,
             oauth_save,
             oauth_connect,
+            oauth_guided,
             oauth_disconnect,
             skills_sync,
             tts_voices,

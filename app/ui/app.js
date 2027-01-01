@@ -1035,6 +1035,7 @@ async function renderPreview() {
     body.innerHTML = '<div class="preview"><div class="preview-head">' +
       '<button class="icon-btn sm" type="button" data-act="back-preview" title="Quay lại">' + SVG.back + '</button>' +
       '<span class="pname" title="' + esc(path) + '">' + esc(path) + '</span>' +
+      '<button class="mini-btn" type="button" data-act="doc-edit-open" title="Sửa tài liệu">Sửa</button>' +
       '</div><div class="preview-meta">Đang tải bản xem trước…</div><div class="preview-doc"></div></div>';
     let res;
     try {
@@ -2022,15 +2023,20 @@ function renderOauth() {
     h += '<div class="oauth-row">' +
       '<div class="oauth-head"><div class="oauth-name">' + esc(p.label) + ' ' + st + '</div>' +
       '<div class="oauth-btns">' +
+        '<button class="btn ghost sm" type="button" data-oauth-guided="' + esc(p.key) + '">' + (p.has_client ? 'Đăng nhập 1 nút' : 'Hướng dẫn 1 nút') + '</button>' +
         '<button class="btn ghost sm" type="button" data-oauth-cfg="' + esc(p.key) + '">Cấu hình</button>' +
         '<button class="btn ghost sm" type="button" data-oauth-connect="' + esc(p.key) + '">' + (p.connected ? 'Kết nối lại' : 'Kết nối') + '</button>' +
         (p.connected ? '<button class="btn ghost sm danger" type="button" data-oauth-disc="' + esc(p.key) + '">Ngắt</button>' : '') +
       '</div></div>' +
       '<div class="oauth-desc">' + esc(p.hint || '') + '</div>' +
+      '<div class="oauth-guided hidden" data-oauth-steps="' + esc(p.key) + '"></div>' +
       '<div class="oauth-cfg hidden">' +
         '<input type="text" data-oauth-cid="' + esc(p.key) + '" placeholder="Client ID" spellcheck="false" autocomplete="off" value="' + esc(p.client_id || '') + '">' +
         '<input type="password" data-oauth-sec="' + esc(p.key) + '" placeholder="' + (p.has_secret ? 'Client Secret (đã lưu — để trống nếu không đổi)' : 'Client Secret') + '" spellcheck="false" autocomplete="off">' +
-        '<button class="btn ghost sm" type="button" data-oauth-save="' + esc(p.key) + '">Lưu Client ID / Secret</button>' +
+        '<div class="web-actions">' +
+          '<button class="btn ghost sm" type="button" data-oauth-save="' + esc(p.key) + '">Lưu Client ID / Secret</button>' +
+          '<button class="btn ghost sm" type="button" data-oauth-save-connect="' + esc(p.key) + '">Lưu &amp; Kết nối</button>' +
+        '</div>' +
       '</div></div>';
   }
   box.innerHTML = h || '<div class="mini-empty">Không có ứng dụng OAuth nào.</div>';
@@ -3325,6 +3331,30 @@ function bindUi() {
       if (previewPath) openPreview(previewPath);
       return;
     }
+    const docEdit = e.target.closest('[data-act="doc-edit-open"]');
+    if (docEdit) {
+      const p = previewPath || '';
+      const isPptx = p.toLowerCase().endsWith('.pptx');
+      const isXlsx = p.toLowerCase().endsWith('.xlsx');
+      const tip = isPptx ? 'Nhập JSON {\"slide\":1,\"title\":\"...\",\"bullets\":[\"a\"]} (hoặc {\"op\":\"replace\",\"find\":\"a\",\"replace\":\"b\"})'
+        : (isXlsx ? 'Nhập JSON {\"op\":\"set_cell\",\"row\":2,\"col\":1,\"value\":123} hoặc {\"op\":\"replace\",\"find\":\"a\",\"replace\":\"b\"}'
+          : 'Nhập JSON {\"op\":\"replace\",\"find\":\"cũ\",\"replace\":\"mới\"} hoặc {\"op\":\"append\",\"text\":\"thêm\"}');
+      const raw = await askText('Sửa tài liệu ' + p, tip);
+      if (!raw) return;
+      let args = null;
+      try { args = JSON.parse(raw); } catch (err) { toast('JSON không hợp lệ: ' + String(err && err.message ? err.message : err), 4500); return; }
+      if (!args || typeof args !== 'object') { toast('Cần một đối tượng JSON.'); return; }
+      if (isPptx && !args.op && (args.title || args.bullets)) { args = { op: 'set_slide', ...args }; }
+      const payload = Object.assign({ path: p }, args);
+      try {
+        const res = await invoke('edit_document', { args: payload });
+        toast(String((res && res.message) || res || 'Đã sửa tài liệu'), 4500);
+        renderPanel();
+      } catch (err) {
+        toast(String(err && err.message ? err.message : err), 5000);
+      }
+      return;
+    }
     const dirBtn = e.target.closest('[data-dir]');
     if (dirBtn) {
       const p = dirBtn.dataset.dir;
@@ -3583,6 +3613,36 @@ function bindUi() {
   const oauthList = $('#oauth-list');
   if (oauthList) oauthList.onclick = async (e) => {
     const msg = $('#oauth-msg');
+    const guidedBtn = e.target.closest('[data-oauth-guided]');
+    if (guidedBtn) {
+      const key = guidedBtn.dataset.oauthGuided;
+      try {
+        const r = await invoke('oauth_guided', { key, openConsole: true });
+        const box = oauthList.querySelector('[data-oauth-steps="' + key + '"]');
+        if (box) {
+          const steps = (r && Array.isArray(r.steps)) ? r.steps : [];
+          box.innerHTML = '<div class="oauth-steps-title">Các bước kết nối ' + esc(r.label || key) + '</div>' +
+            steps.map((s) => '<div class="oauth-step">' + esc(s) + '</div>').join('') +
+            ((r && r.redirect_uri) ? '<div class="oauth-step-redirect">Redirect URI: <code>' + esc(r.redirect_uri) + '</code> <button class="mini-btn" type="button" data-oauth-copy="' + esc(r.redirect_uri) + '">Sao chép</button></div>' : '');
+          box.classList.remove('hidden');
+          const row = guidedBtn.closest('.oauth-row');
+          const form = row && row.querySelector('.oauth-cfg');
+          if (form && !(r && r.configured)) form.classList.remove('hidden');
+        }
+        if (msg) msg.textContent = (r && Array.isArray(r.notes) && r.notes.length) ? r.notes.join(' ') : '';
+        await loadOauth();
+        if (r && r.configured) startOauthPoll();
+      } catch (err) {
+        toast(String(err && err.message ? err.message : err), 4500);
+      }
+      return;
+    }
+    const copyBtn = e.target.closest('[data-oauth-copy]');
+    if (copyBtn) {
+      const ok = await copyText(copyBtn.dataset.oauthCopy || '');
+      toast(ok ? 'Đã sao chép Redirect URI' : 'Không sao chép được');
+      return;
+    }
     const cfgBtn = e.target.closest('[data-oauth-cfg]');
     if (cfgBtn) {
       const row = cfgBtn.closest('.oauth-row');
@@ -3590,9 +3650,10 @@ function bindUi() {
       if (form) form.classList.toggle('hidden');
       return;
     }
-    const saveBtn = e.target.closest('[data-oauth-save]');
+    const saveBtn = e.target.closest('[data-oauth-save]') || e.target.closest('[data-oauth-save-connect]');
     if (saveBtn) {
-      const key = saveBtn.dataset.oauthSave;
+      const doConnect = saveBtn.hasAttribute('data-oauth-save-connect');
+      const key = saveBtn.dataset.oauthSave || saveBtn.dataset.oauthSaveConnect;
       const row = saveBtn.closest('.oauth-row');
       const cidEl = row && row.querySelector('[data-oauth-cid]');
       const secEl = row && row.querySelector('[data-oauth-sec]');
@@ -3604,6 +3665,17 @@ function bindUi() {
         oauthState = r || oauthState;
         renderOauth();
         toast('Đã lưu Client ID / Secret');
+        if (doConnect) {
+          try {
+            const c = await invoke('oauth_connect', { key });
+            if (msg) msg.textContent = c && c.url ? 'Nếu trình duyệt không tự mở, dùng link đăng nhập: ' + c.url : '';
+            toast('Đã mở trang đăng nhập trong trình duyệt. Hoàn tất rồi quay lại đây.');
+            await loadOauth();
+            startOauthPoll();
+          } catch (errConn) {
+            toast(String(errConn && errConn.message ? errConn.message : errConn), 4500);
+          }
+        }
       } catch (err) {
         saveBtn.disabled = false;
         toast(String(err && err.message ? err.message : err), 4000);

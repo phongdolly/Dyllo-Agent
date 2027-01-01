@@ -1,6 +1,6 @@
 [package]
 name = "dyllo-agent"
-version = "1.24.0"
+version = "1.25.0"
 description = "Dyllo Agent - AI coding agent chay tren may, dung API tuong thich OpenAI"
 authors = ["phongdolly"]
 edition = "2021"
