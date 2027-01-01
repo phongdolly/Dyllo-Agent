@@ -792,6 +792,12 @@ svg.gear { stroke-width: 1.8; }
 .subagents { display: flex; flex-direction: column; gap: 6px; margin: 8px 0 10px; }
 .subagent { border: 1px solid var(--line); border-radius: 10px; background: rgba(255,255,255,.025); padding: 7px 9px; }
 .subagent.running { border-color: rgba(62,139,255,.35); background: rgba(62,139,255,.06); }
+.review-card { margin: 8px 0 10px; border: 1px solid rgba(62,139,255,.3); border-radius: 10px; background: rgba(62,139,255,.06); padding: 8px 10px; }
+.review-card .rv-title { font-size: 11.5px; font-weight: 700; color: var(--accent-2); display: flex; align-items: center; gap: 6px; }
+.review-card .rv-body { font-size: 12px; color: var(--text-2); margin-top: 5px; white-space: pre-wrap; line-height: 1.55; }
+.progress-line { height: 2px; margin: 6px 0 2px; border-radius: 99px; background: rgba(62,139,255,.12); overflow: hidden; }
+.progress-line span { display: block; width: 38%; height: 100%; border-radius: 99px; background: linear-gradient(90deg, transparent, var(--accent-2), var(--accent)); animation: prog-slide 1.3s linear infinite; }
+@keyframes prog-slide { 0% { transform: translateX(-110%); } 100% { transform: translateX(310%); } }
 .sa-head { display: flex; align-items: center; gap: 7px; }
 .sa-role { font-size: 10px; font-weight: 700; letter-spacing: .3px; padding: 2px 6px; border-radius: 6px; flex: none; }
 .sa-role.i-green { color: #86efac; background: rgba(34,197,94,.13); }

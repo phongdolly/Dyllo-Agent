@@ -113,7 +113,11 @@ const TOOL_META = {
   stop_background_command: { label: 'Dừng lệnh nền', cls: 'i-amber', icon: SVG.run },
   send_background_input: { label: 'Gửi input nền', cls: 'i-cyan', icon: SVG.run },
   ask_user: { label: 'Hỏi người dùng', cls: 'i-cyan', icon: SVG.sparkle },
-  update_plan: { label: 'Lập kế hoạch', cls: 'i-purple', icon: SVG.list }
+  update_plan: { label: 'Lập kế hoạch', cls: 'i-purple', icon: SVG.list },
+  repo_index: { label: 'Index dự án', cls: 'i-blue', icon: SVG.search },
+  schedule_task: { label: 'Tạo lịch định kỳ', cls: 'i-cyan', icon: SVG.terminal },
+  list_scheduled_tasks: { label: 'Lịch định kỳ', cls: 'i-blue', icon: SVG.list },
+  cancel_scheduled_task: { label: 'Huỷ lịch định kỳ', cls: 'i-pink', icon: SVG.x }
 };
 function toolMeta(name) {
   if (TOOL_META[name]) return TOOL_META[name];
@@ -164,7 +168,8 @@ function langFromName(name) {
 /* ------------------------------------------------------------------ */
 let settings = { base_url: '', api_key: '', model: '', reasoning: '', root: '', version: '', max_chat_tokens: 0,
   max_requests_per_minute: 120, max_concurrent_requests: 4, max_requests_per_retry: 4,
-  max_request_body_bytes: 1500000, enable_context_trim: true, context_trim_percent: 70, approve_file_changes: false };
+  max_request_body_bytes: 1500000, enable_context_trim: true, context_trim_percent: 70, approve_file_changes: false,
+  auto_self_review: true, enable_schedules: true };
 
 function guardArgs() {
   return {
@@ -175,6 +180,8 @@ function guardArgs() {
     enableContextTrim: settings.enable_context_trim !== false,
     contextTrimPercent: Number(settings.context_trim_percent || 70),
     approveFileChanges: !!settings.approve_file_changes,
+    autoSelfReview: settings.auto_self_review !== false,
+    enableSchedules: settings.enable_schedules !== false,
   };
 }
 let chats = [];
@@ -207,6 +214,7 @@ let rulesState = { rules: [], errors: [] };
 let rulesLoaded = false;
 let templatesState = [];
 let templatePicked = '';
+let schedTasks = [];
 let sharesState = [];
 let editingSkill = null;
 let editingRule = null;
@@ -214,7 +222,8 @@ const SUB_ROLES = {
   general: { label: 'Làm chung', cls: 'i-green' },
   researcher: { label: 'Nghiên cứu', cls: 'i-cyan' },
   tester: { label: 'Kiểm thử', cls: 'i-amber' },
-  reader: { label: 'Đọc tệp', cls: 'i-purple' }
+  reader: { label: 'Đọc tệp', cls: 'i-purple' },
+  reviewer: { label: 'Rà soát', cls: 'i-blue' }
 };
 const ui = { sidebar: true, panel: true, tab: 'files', webUrl: '' };
 const REASON_LEVELS = [
@@ -571,6 +580,9 @@ function argSummary(name, args) {
   if (name === 'git_branch') return args.name ? String(args.name) : '(liệt kê)';
   if (name === 'git_commit') return String(args.message || '').slice(0, 80);
   if (name === 'git_create_pr') return String(args.title || '').slice(0, 80);
+  if (name === 'repo_index') return String(args.detail || 'summary') + (args.path ? ' · ' + args.path : '');
+  if (name === 'schedule_task') return String(args.name || '') + (args.daily_time ? ' · ' + args.daily_time : (args.interval_minutes ? ' · ' + args.interval_minutes + ' phút' : ''));
+  if (name === 'cancel_scheduled_task') return String(args.id || '');
   if (name === 'read_file') {
     const a = args.start_line ? ':' + args.start_line : '';
     return String(args.path || '') + a;
@@ -737,8 +749,15 @@ function renderExchange(ex, ei) {
   html += '<div class="assistant-name">Dyllo Agent' + badge + modelTag + '</div>';
   html += renderSteps(ex, ei);
   html += renderSubagents(ex);
+  if (ex.reviewRunning || ex.reviewReport) {
+    html += '<div class="review-card"><div class="rv-title">' + (ex.reviewRunning ? '<span class="spin"></span> Đang rà soát độc lập (reviewer)…' : 'Rà soát độc lập (reviewer)') + '</div>' +
+      (ex.reviewReport ? '<div class="rv-body">' + esc(ex.reviewReport.slice(0, 4000)) + '</div>' : '') + '</div>';
+  }
+  const elapsed = ex.startedAt ? Math.max(0, Math.floor((Date.now() - ex.startedAt) / 1000)) : 0;
+  const elapsedTxt = elapsed > 0 ? (' · ' + elapsed + 's') : '';
   if (pending) {
-    html += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span><span>Dyllo Agent đang suy nghĩ…</span></div>';
+    html += '<div class="progress-line"><span></span></div>';
+    html += '<div class="thinking"><span class="dots"><i></i><i></i><i></i></span><span>Dyllo Agent đang suy nghĩ…' + elapsedTxt + '</span></div>';
   }
   if (ex.error) {
     html += '<div class="msg-error">' + SVG.warn + '<div>' + esc(ex.error) + '</div></div>';
@@ -1629,6 +1648,10 @@ function fillSettingsForm() {
   if (pct) pct.value = String(Number(settings.context_trim_percent || 70) || 70);
   const apv = $('#set-approve-files');
   if (apv) apv.checked = !!settings.approve_file_changes;
+  const asr = $('#set-auto-review');
+  if (asr) asr.checked = settings.auto_self_review !== false;
+  const ens = $('#set-enable-schedules');
+  if (ens) ens.checked = settings.enable_schedules !== false;
   const au = $('#set-autostart');
   if (au) au.checked = !!settings.autostart;
   const st = $('#set-status');
@@ -1648,6 +1671,7 @@ function openSettings() {
   loadShares();
   loadSkills();
   loadRules();
+  loadSchedTasks();
   checkUpdateNow(false);
   setTimeout(() => $('#set-base').focus(), 40);
   refreshModels(false, true).then(() => {
@@ -1707,6 +1731,8 @@ async function saveSettings() {
   const enableTrim = !!($('#set-trim') && $('#set-trim').checked);
   const trimPct = Math.max(20, Math.min(95, Math.floor(Number(($('#set-trim-pct') || {}).value || 70) || 70)));
   const approveFiles = !!($('#set-approve-files') && $('#set-approve-files').checked);
+  const autoSelfReview = !!($('#set-auto-review') && $('#set-auto-review').checked);
+  const enableSchedules = !!($('#set-enable-schedules') && $('#set-enable-schedules').checked);
   if (!apiKey) { toast('Nhập API Key trước khi lưu.'); return; }
   if (!model) { toast('Chọn model trước khi lưu.'); return; }
   try {
@@ -1714,7 +1740,7 @@ async function saveSettings() {
       baseUrl, apiKey, model, reasoning, maxChatTokens: maxTokens,
       maxRequestsPerMinute: rpm, maxConcurrentRequests: conc, maxRequestsPerRetry: retries,
       maxRequestBodyBytes: bodyKb * 1000, enableContextTrim: enableTrim, contextTrimPercent: trimPct,
-      approveFileChanges: approveFiles
+      approveFileChanges: approveFiles, autoSelfReview, enableSchedules
     });
     settings.base_url = baseUrl;
     settings.api_key = apiKey;
@@ -1728,6 +1754,8 @@ async function saveSettings() {
     settings.enable_context_trim = enableTrim;
     settings.context_trim_percent = trimPct;
     settings.approve_file_changes = approveFiles;
+    settings.auto_self_review = autoSelfReview;
+    settings.enable_schedules = enableSchedules;
     closeSettings();
     renderTopbar();
     updateComposer();
@@ -2353,6 +2381,90 @@ async function testCurrentRule() {
   }
 }
 
+function fmtTime(ms) {
+  if (!ms) return '—';
+  try {
+    const d = new Date(ms);
+    const p = (n) => String(n).padStart(2, '0');
+    return p(d.getDate()) + '/' + p(d.getMonth() + 1) + ' ' + p(d.getHours()) + ':' + p(d.getMinutes());
+  } catch (e) { return '—'; }
+}
+async function loadSchedTasks() {
+  try {
+    const list = await invoke('get_scheduled_tasks');
+    schedTasks = Array.isArray(list) ? list : [];
+  } catch (e) { schedTasks = []; }
+  renderSchedList();
+}
+function renderSchedList() {
+  const box = $('#sched-list');
+  if (!box) return;
+  if (!schedTasks.length) {
+    box.innerHTML = '<div class="mcp-empty">Chưa có tác vụ định kỳ nào. Thêm ở form bên dưới hoặc nhờ agent gọi schedule_task.</div>';
+    return;
+  }
+  let html = '';
+  for (const t of schedTasks) {
+    const on = t.enabled !== false;
+    const dt = String(t.daily_time || '').trim();
+    const im = Number(t.interval_minutes || 60);
+    const when = dt ? ('Mỗi ngày ' + dt) : ('Mỗi ' + im + ' phút');
+    const next = t.next_run_at ? (' · lần tới ' + fmtTime(t.next_run_at)) : '';
+    html += '<div class="mcp-row' + (on ? '' : ' off') + '">' +
+      '<input type="checkbox" data-sched-toggle="' + esc(t.id || '') + '" title="Bật/tắt tác vụ" ' + (on ? 'checked' : '') + '>' +
+      '<div class="mcp-info"><div class="mcp-name">' + esc(t.name || 'Tác vụ') + '</div>' +
+      '<div class="mcp-cmd" title="' + esc(t.prompt || '') + '">' + esc(when + next) + ' · ' + esc((t.prompt || '').slice(0, 70)) + '</div></div>' +
+      '<button class="mini-btn" type="button" data-sched-run="' + esc(t.id || '') + '" title="Chạy ngay">Chạy</button>' +
+      '<button class="mini-btn danger" type="button" data-sched-del="' + esc(t.id || '') + '" title="Xoá tác vụ">Xoá</button>' +
+      '</div>';
+  }
+  box.innerHTML = html;
+}
+async function addSchedTaskFromForm() {
+  const name = ($('#sched-name').value || '').trim() || 'Tác vụ định kỳ';
+  const prompt = ($('#sched-prompt').value || '').trim();
+  const interval = Math.max(1, Math.min(10080, Math.floor(Number(($('#sched-interval').value || 60) || 60))));
+  const daily = ($('#sched-daily').value || '').trim();
+  const enabled = !!($('#sched-enabled') && $('#sched-enabled').checked);
+  const msg = $('#sched-msg');
+  if (!prompt) { if (msg) msg.textContent = 'Nhập nội dung việc cần làm.'; return; }
+  if (daily && !/^\d{1,2}:\d{2}$/.test(daily)) { if (msg) msg.textContent = 'Giờ HH:MM không hợp lệ (vd 08:30).'; return; }
+  const item = { name, prompt, interval_minutes: interval, daily_time: daily, enabled };
+  try {
+    const list = await invoke('save_scheduled_tasks', { tasks: schedTasks.concat([item]) });
+    schedTasks = Array.isArray(list) ? list : [];
+    $('#sched-name').value = ''; $('#sched-prompt').value = ''; $('#sched-interval').value = ''; $('#sched-daily').value = '';
+    if (msg) msg.textContent = 'Đã thêm tác vụ.';
+    renderSchedList();
+    toast('Đã thêm tác vụ định kỳ');
+  } catch (e) {
+    if (msg) msg.textContent = String(e && e.message ? e.message : e);
+    toast(String(e && e.message ? e.message : e), 4000);
+  }
+}
+async function toggleSched(id, enabled) {
+  const next = schedTasks.map((t) => (t.id === id ? Object.assign({}, t, { enabled }) : t));
+  try {
+    const list = await invoke('save_scheduled_tasks', { tasks: next });
+    schedTasks = Array.isArray(list) ? list : next;
+    renderSchedList();
+  } catch (e) { toast(String(e && e.message ? e.message : e), 4000); }
+}
+async function deleteSched(id) {
+  try {
+    const list = await invoke('delete_scheduled_task', { id });
+    schedTasks = Array.isArray(list) ? list : [];
+    renderSchedList();
+    toast('Đã xoá tác vụ định kỳ');
+  } catch (e) { toast(String(e && e.message ? e.message : e), 4000); }
+}
+async function runSchedNow(id) {
+  try {
+    await invoke('run_scheduled_task_now', { taskId: id });
+    toast('Đã bắt đầu chạy tác vụ định kỳ', 3000);
+  } catch (e) { toast(String(e && e.message ? e.message : e), 4500); }
+}
+
 /* ------------------------------------------------------------------ */
 /* Thao tac chat                                                       */
 /* ------------------------------------------------------------------ */
@@ -2609,6 +2721,15 @@ function handleEvent(ev) {
     if (ev.notify && ev.message) toast(ev.message, 9000);
     return;
   }
+  if (ev.type === 'scheduled_start' || ev.type === 'scheduled_updated') {
+    if (ev.type === 'scheduled_start') toast('Đang chạy tác vụ định kỳ: ' + (ev.title || ''), 4000);
+    syncChatsFromBackend();
+    return;
+  }
+  if (ev.type === 'scheduled_done') {
+    syncChatsFromBackend();
+    return;
+  }
   const targetId = ev.chat_id || activeChatId || currentChatId;
   const chat = chats.find((c) => c.id === targetId) || chats.find((c) => c.id === currentChatId);
   if (!chat) return;
@@ -2664,6 +2785,15 @@ function handleEvent(ev) {
       }
       break;
     }
+    case 'review_start':
+      ex.reviewRunning = true;
+      if (isActive) { renderMessages(); toast('Đang rà soát độc lập thay đổi (reviewer)…', 4000); }
+      break;
+    case 'review_end':
+      ex.reviewRunning = false;
+      ex.reviewReport = ev.report || '';
+      saveChats();
+      break;
     case 'usage': {
       const cost = typeof ev.cost_usd === 'number' ? ev.cost_usd : null;
       ex.tokens = { in: ev.tokens_in || 0, out: ev.tokens_out || 0, cost_usd: cost };
@@ -2717,6 +2847,11 @@ function handleEvent(ev) {
     case 'payload_trimmed':
       ex.steps.push({ type: 'notice', text: ev.message || 'Đã rút gọn ngữ cảnh/ảnh để tránh giới hạn body của meoai.' });
       if (isActive) toast(ev.message || 'Đã rút gọn ngữ cảnh để tránh giới hạn meoai.', 5000);
+      break;
+    case 'scheduled_start':
+    case 'scheduled_done':
+      if (ev.type === 'scheduled_start') toast('Đang chạy tác vụ định kỳ: ' + (ev.title || ''), 4000);
+      else toast('Tác vụ định kỳ đã xong', 4000);
       break;
     case 'api_notice':
       if (isActive) toast(ev.message || 'Đang chờ để tránh giới hạn tần suất.', 5000);
@@ -3579,6 +3714,22 @@ function bindUi() {
       if (parts.length === 2) deleteRuleByIndex(parts[0], +parts[1]);
     }
   };
+  /* Tac vu dinh ky trong Cai dat */
+  const schedAdd = $('#sched-add');
+  if (schedAdd) schedAdd.onclick = addSchedTaskFromForm;
+  const schedList = $('#sched-list');
+  if (schedList) {
+    schedList.onchange = (e) => {
+      const cb = e.target.closest('[data-sched-toggle]');
+      if (cb) toggleSched(cb.dataset.schedToggle, cb.checked);
+    };
+    schedList.onclick = (e) => {
+      const run = e.target.closest('[data-sched-run]');
+      if (run) { runSchedNow(run.dataset.schedRun); return; }
+      const del = e.target.closest('[data-sched-del]');
+      if (del) deleteSched(del.dataset.schedDel);
+    };
+  }
   $('#web-copy').onclick = async () => {
     const link = webInfo.tunnel ? webInfo.tunnel + '/t/' + webInfo.token : (webInfo.lan || webInfo.local);
     const ok = await copyText(link);

@@ -41,6 +41,9 @@ Dyllo Agent có thể:
 - Duyệt trước khi ghi: bật trong **Cài đặt → DUYỆT THAY ĐỔI TỆP**, hộp thoại hiện diff đỏ/xanh trước khi ghi/sửa/đổi tên tệp (kể cả khi bật Tự chạy lệnh)
 - Nhánh Git riêng cho từng chat (git worktree): nút **Nhánh riêng** tạo worktree/nhánh `dyllo/<mã chat>` để nhiều chat chạy song song không đụng nhau; bấm lại để gộp về nhánh chính (tự commit thay đổi trong nhánh trước, huỷ merge an toàn nếu xung đột) hoặc bỏ nhánh
 - Công cụ Git cho agent: `git_status`, `git_diff`, `git_branch`, `git_commit`, `git_create_pr` (thao tác thay đổi nhánh/commit/push PR luôn hỏi xác nhận trước)
+- Agent **reviewer** độc lập (`spawn_subagent(role="reviewer")`): tự rà bảo mật/lỗi kiến trúc/thay đổi sau khi sửa mã (mặc định bật **Tự rà soát** trong Cài đặt), chỉ đọc + chạy kiểm tra, không sửa tệp
+- **Tác vụ định kỳ** (lịch cron/timer trong app): tạo/sửa/bật/tắt/chạy ngay/xoá trong **Cài đặt → TÁC VỤ ĐỊNH KỲ** hoặc công cụ `schedule_task`, `list_scheduled_tasks`, `cancel_scheduled_task`; chạy ngầm kể cả khi app ở khay
+- **Index toàn repo** (`repo_index`): tổng quan cấu trúc, phân bố ngôn ngữ, tóm tắt tệp và liệt kê hàm/struct/class trong mã để agent nắm dự án nhanh
 
 ## Hướng dẫn dự án (`AGENTS.md`)
 
@@ -60,6 +63,20 @@ Trước khi ghi, sửa, tạo tài liệu, đổi tên hay xoá tệp, Dyllo Ag
 - Mở tab **THAY ĐỔI** ở bảng bên phải để xem danh sách tệp agent đã sửa/tạo trong cuộc trò chuyện, kèm `+`/`−`. Bấm vào tệp để xem diff đỏ/xanh từng dòng (số dòng cũ/mới, dòng thêm màu xanh, dòng xoá màu đỏ, dấu `...` cho đoạn giữa được lược).
 - Mỗi tệp có nút ✓ **Chấp nhận** (giữ thay đổi, xoá khỏi danh sách chờ) và ✕ **Từ chối** (khôi phục tệp về trước khi sửa, hoặc xoá nếu là tệp mới tạo). Nút **Xem tệp** mở nội dung đầy đủ; nếu tệp đã bị sửa tiếp sau đó, app báo rõ trên tệp đó.
 - Bật **Cài đặt → DUYỆT THAY ĐỔI TỆP** để mỗi lần agent gọi `write_file`, `replace_in_file`, `move_path` sẽ hiện hộp thoại **Dyllo Agent hỏi** kèm diff đỏ/xanh trước khi ghi lên đĩa (kể cả khi đã bật **Tự chạy lệnh**). Bỏ qua sẽ từ chối thao tác đó.
+
+## Agent reviewer và tác vụ định kỳ (Đợt 2)
+
+### Reviewer độc lập
+- Bật/tắt trong **Cài đặt → DUYỆT THAY ĐỔI & TỰ RÀ SOÁT** (`auto_self_review`, mặc định bật). Sau khi agent sửa mã, tự xem lại (`review_changes`), chạy kiểm tra (`run_checks`) và đạt, app tự gọi agent con **reviewer** (vai trò `reviewer`) để rà lỗi logic, bảo mật, mất dữ liệu, race condition, kiến trúc. Reviewer chỉ đọc + chạy kiểm tra, không sửa tệp; kết quả hiện trong thẻ **Rà soát độc lập (reviewer)** dưới câu trả lời và agent chính tự sửa lỗi nghiêm trọng.
+- Agent cần biết cũng có thể chủ động gọi `spawn_subagent(task, role="reviewer")` bất cứ lúc nào.
+
+### Tác vụ định kỳ
+- **Cài đặt → TÁC VỤ ĐỊNH KỲ**: bật/tắt lịch chạy ngầm (`enable_schedules`), thêm tác vụ theo chu kỳ phút (`interval_minutes`) hoặc mỗi ngày `HH:MM`, bật/tắt/xoá/chạy ngay từng tác vụ. Lưu trong `%APPDATA%\Dyllo Agent\scheduled_tasks.json`.
+- Mỗi lần chạy, app tạo một cuộc trò chuyện mới (tiêu đề = tên tác vụ) và chạy agent ngầm (vòng lặp kiểm tra mỗi 20 giây, chạy kể cả khi app thu khay). Kết quả xem trong lịch sử chat bình thường.
+- Công cụ cho agent: `schedule_task`, `list_scheduled_tasks`, `cancel_scheduled_task`.
+
+### Index toàn repo
+- Công cụ `repo_index` (`detail: "summary" | "symbols"`, `path?`, `max_files?`) quét tối đa 4000 tệp (bỏ qua `node_modules`, `.git`, `target`, `dist`, `build`, ...), trả về tổng số tệp/dung lượng, phân bố đuôi tệp, thư mục nhiều tệp, tệp gốc và tóm tắt các tệp mã kèm danh sách hàm/struct/class. Dùng ở đầu việc lớn để agent nắm cấu trúc dự án nhanh hơn.
 
 ## Nhánh Git riêng cho từng chat (worktree)
 
@@ -228,7 +245,7 @@ Ghi chú: lệnh `run` của luật chạy không hỏi xác nhận (vì bạn t
 ## Tải và cài đặt
 
 1. Vào mục **Releases** của repo: https://github.com/phongdolly/Dyllo-Agent/releases/latest
-2. Tải tệp **Dyllo.Agent_1.23.0_x64-setup.exe**.
+2. Tải tệp **Dyllo.Agent_1.24.0_x64-setup.exe**.
 3. Chạy tệp setup, làm theo hướng dẫn. App cài cho tài khoản hiện tại (không cần quyền admin), tạo lối tắt Desktop và Start Menu.
 4. Mở **Dyllo Agent** từ Desktop hoặc Start Menu.
 5. Lần đầu mở, cửa sổ **Cài đặt** hiện ra. Nhập:
@@ -331,7 +348,7 @@ Kết quả:
 
 - `app/src-tauri/target/release/Dyllo Agent.exe`: tệp chạy chính
 - App dùng thêm dịch vụ ảnh miễn phí Pollinations khi tạo ảnh (chỉ gửi câu lệnh mô tả ảnh tới `image.pollinations.ai`)
-- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.23.0_x64-setup.exe`: bộ cài setup
+- `app/src-tauri/target/release/bundle/nsis/Dyllo Agent_1.24.0_x64-setup.exe`: bộ cài setup
 
 ## Cấu trúc
 

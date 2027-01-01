@@ -528,12 +528,38 @@
       <small>Agent đọc văn bản bằng công cụ <b>text_to_speech</b> (đọc trên loa hoặc xuất tệp .wav). Chọn giọng tiếng Việt nếu máy đã cài (Windows Settings &gt; Time &amp; Language &gt; Speech).</small>
     </div>
     <div class="web-box">
-      <div class="web-title">DUYỆT THAY ĐỔI TỆP</div>
+      <div class="web-title">DUYỆT THAY ĐỔI &amp; TỰ RÀ SOÁT</div>
       <label class="upd-check">
         <input type="checkbox" id="set-approve-files">
         <span>Hỏi duyệt trước khi ghi/sửa tệp (hiện diff đỏ/xanh trong hộp thoại Cho phép / Từ chối)</span>
       </label>
-      <small>Khi bật, mọi lần agent gọi <b>write_file</b>, <b>replace_in_file</b> hoặc <b>move_path</b> sẽ hiện diff đỏ/xanh và hỏi bạn trước khi áp dụng lên đĩa (kể cả khi đã bật Tự chạy lệnh). Mặc định tắt: agent ghi trực tiếp như trước, bạn vẫn xem diff và Chấp nhận/Từ chối từng tệp trong tab <b>THAY ĐỔI</b>.</small>
+      <label class="upd-check">
+        <input type="checkbox" id="set-auto-review" checked>
+        <span>Tự rà soát độc lập sau khi sửa mã (gọi reviewer kiểm tra bảo mật/lỗi kiến trúc trước khi báo xong)</span>
+      </label>
+      <small>Khi bật <b>Duyệt thay đổi tệp</b>, mọi lần agent gọi <b>write_file</b>, <b>replace_in_file</b> hoặc <b>move_path</b> sẽ hiện diff đỏ/xanh và hỏi trước khi ghi (kể cả khi đã bật Tự chạy lệnh). Khi bật <b>Tự rà soát</b>, sau khi sửa và kiểm tra xong, Dyllo gọi agent con <b>reviewer</b> (chỉ đọc + kiểm tra, không sửa tệp) để rà lỗi/bảo mật/kiến trúc và tự sửa lỗi nghiêm trọng trước khi trả lời.</small>
+    </div>
+    <div class="web-box">
+      <div class="web-title">TÁC VỤ ĐỊNH KỲ</div>
+      <label class="upd-check">
+        <input type="checkbox" id="set-enable-schedules" checked>
+        <span>Bật chạy lịch tác vụ định kỳ trong nền (app chạy dưới khay vẫn chạy)</span>
+      </label>
+      <div id="sched-list" class="mcp-list">Đang đọc…</div>
+      <div class="mcp-form">
+        <input id="sched-name" type="text" placeholder="Tên tác vụ (vd: Kiểm tra lỗi dự án)" spellcheck="false" autocomplete="off">
+        <textarea id="sched-prompt" rows="2" placeholder="Việc cần làm mỗi lần chạy (vd: kiểm tra git status, tìm lỗi và báo cáo)…" spellcheck="false"></textarea>
+        <div class="rule-row">
+          <input id="sched-interval" type="number" min="1" max="10080" step="5" placeholder="Lặp lại mỗi bao nhiêu phút (mặc định 60)" spellcheck="false" autocomplete="off">
+          <input id="sched-daily" type="text" placeholder="Hoặc giờ mỗi ngày HH:MM (vd: 08:30)" spellcheck="false" autocomplete="off">
+        </div>
+        <div class="web-actions">
+          <label class="upd-check"><input type="checkbox" id="sched-enabled" checked><span>Bật</span></label>
+          <button class="btn ghost sm" id="sched-add" type="button">Thêm tác vụ</button>
+          <span id="sched-msg" class="mcp-msg"></span>
+        </div>
+      </div>
+      <small>Lịch định kỳ chạy ngầm theo chu kỳ phút hoặc mỗi ngày HH:MM; kết quả tạo thành cuộc trò chuyện mới (tiêu đề = tên tác vụ). Lưu trong <b>%APPDATA%\\Dyllo Agent\\scheduled_tasks.json</b>. Agent cũng tạo được bằng công cụ <b>schedule_task</b>.</small>
     </div>
     <div class="web-box">
       <div class="web-title">TỰ CHẠY &amp; CẬP NHẬT</div>

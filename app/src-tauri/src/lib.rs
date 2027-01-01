@@ -24,6 +24,8 @@ mod media;
 mod net;
 mod oauth;
 mod pc;
+mod repoindex;
+mod sched;
 mod server;
 mod services;
 mod shares;
@@ -31,7 +33,7 @@ mod sites;
 mod templates;
 mod uia;
 
-const VERSION: &str = "1.23.0";
+const VERSION: &str = "1.24.0";
 const DEFAULT_BASE_URL: &str = "https://meoai.top/api/v1";
 const MAX_STEPS: usize = 40;
 const MAX_READ_LINES: usize = 400;
@@ -89,6 +91,10 @@ struct Config {
     context_trim_percent: u32,
     #[serde(default)]
     approve_file_changes: bool,
+    #[serde(default = "default_true")]
+    auto_self_review: bool,
+    #[serde(default)]
+    enable_schedules: bool,
 }
 
 fn default_max_rpm() -> u32 { 120 }
@@ -156,6 +162,8 @@ impl Default for Config {
             enable_context_trim: true,
             context_trim_percent: default_trim_percent(),
             approve_file_changes: false,
+            auto_self_review: true,
+            enable_schedules: true,
         }
     }
 }
@@ -373,6 +381,12 @@ fn load_config() -> Config {
             if let Some(v) = data.get("approve_file_changes").and_then(|v| v.as_bool()) {
                 cfg.approve_file_changes = v;
             }
+            if let Some(v) = data.get("auto_self_review").and_then(|v| v.as_bool()) {
+                cfg.auto_self_review = v;
+            }
+            if let Some(v) = data.get("enable_schedules").and_then(|v| v.as_bool()) {
+                cfg.enable_schedules = v;
+            }
         }
     }
     if needs_encrypt && !cfg.api_key.is_empty() {
@@ -423,6 +437,8 @@ fn save_config(cfg: &Config) -> Result<(), String> {
         "enable_context_trim": cfg.enable_context_trim,
         "context_trim_percent": cfg.context_trim_percent,
         "approve_file_changes": cfg.approve_file_changes,
+        "auto_self_review": cfg.auto_self_review,
+        "enable_schedules": cfg.enable_schedules,
     });
     let text = serde_json::to_string_pretty(&data).map_err(|e| e.to_string())?;
     fs::write(config_path(), text + "\n").map_err(|e| format!("Không ghi được config.json: {e}"))
@@ -2189,12 +2205,12 @@ fn tools(_root: &Path) -> Value {
             "type": "function",
             "function": {
                 "name": "spawn_subagent",
-                "description": "Start a subagent with a fresh context to do one focused task and return its short report. Use it to split big work into smaller parts; several spawn_subagent calls in one turn run in parallel (max 4 per chat). Roles: general (all tools), researcher (web research only, no shell/edit), tester (read + run checks/commands, no edit), reader (read project files only).",
+                "description": "Start a subagent with a fresh context to do one focused task and return its short report. Use it to split big work into smaller parts; several spawn_subagent calls in one turn run in parallel (max 4 per chat). Roles: general (all tools), researcher (web research only, no shell/edit), tester (read + run checks/commands, no edit), reader (read project files only), reviewer (independent code/security/architecture review of changed files; read-only + checks).",
                 "parameters": {
                     "type": "object",
                     "properties": {
                         "task": {"type": "string", "description": "Clear, complete task for the subagent, including what to report back."},
-                        "role": {"type": "string", "enum": ["general", "researcher", "tester", "reader"], "description": "Subagent role. Default general."}
+                        "role": {"type": "string", "enum": ["general", "researcher", "tester", "reader", "reviewer"], "description": "Subagent role. Default general."}
                     },
                     "required": ["task"]
                 }
@@ -2563,6 +2579,7 @@ fn extra_tools() -> Vec<Value> {
     v.extend(media_tools());
     v.extend(v21_tools());
     v.extend(git_tools());
+    v.extend(repoindex_tools());
     v
 }
 
@@ -2603,6 +2620,43 @@ fn git_tools() -> Vec<Value> {
                 "title":{"type":"string","description":"Pull Request title."},
                 "body":{"type":"string","description":"Optional Pull Request description (markdown)."}
             },"required":["title"]}
+        }})
+    ]
+}
+
+fn repoindex_tools() -> Vec<Value> {
+    vec![
+        json!({"type":"function","function":{
+            "name":"repo_index",
+            "description":"Build a quick overview index of the whole working directory (file count, size, language mix, largest folders, important root files, code file summaries). Read-only. Use it at the start of a task to understand the project, and with detail='symbols' to list functions/structs/classes in code files.",
+            "parameters":{"type":"object","properties":{
+                "detail":{"type":"string","enum":["summary","symbols"],"description":"summary (default) for project overview; symbols for functions/structs/classes list."},
+                "path":{"type":"string","description":"Optional subfolder path relative to working directory."},
+                "max_files":{"type":"integer","description":"Max files to list symbols for (10..500, default 120)."}
+            },"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"schedule_task",
+            "description":"Create a recurring scheduled task (like a cron job inside the app) that runs a prompt automatically in the background. Specify either interval_minutes (e.g. 60) or daily_time (HH:MM, local time). Results appear as a new chat. Do not create tasks unless the user asks for scheduled/periodic work.",
+            "parameters":{"type":"object","properties":{
+                "name":{"type":"string","description":"Short task name shown in the list."},
+                "prompt":{"type":"string","description":"Full instruction Dyllo should run each time."},
+                "interval_minutes":{"type":"integer","description":"Repeat every N minutes (1..10080). Default 60."},
+                "daily_time":{"type":"string","description":"Optional daily run time in HH:MM local time (UTC+7). Overrides interval."},
+                "enabled":{"type":"boolean","description":"Whether the task is enabled (default true)."}
+            },"required":["prompt"]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"list_scheduled_tasks",
+            "description":"List all scheduled recurring tasks with id, schedule and next run. Read-only.",
+            "parameters":{"type":"object","properties":{},"required":[]}
+        }}),
+        json!({"type":"function","function":{
+            "name":"cancel_scheduled_task",
+            "description":"Delete a scheduled recurring task by id.",
+            "parameters":{"type":"object","properties":{
+                "id":{"type":"string","description":"Task id from list_scheduled_tasks or schedule_task."}
+            },"required":["id"]}
         }})
     ]
 }
@@ -3413,7 +3467,7 @@ fn system_prompt(root: &Path) -> String {
         root.display(),
         skills
     );
-    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n- Windows apps without screenshots: use ui_windows to find a window, ui_tree to read its buttons and edit boxes (with indexes), then ui_click(index) / ui_set_text(index, text) / ui_activate(title). The user must confirm ui_click and ui_set_text; call ui_tree again after each action to check the result. Use ui_* before falling back to pixel coordinates pc_*.\n- Admin rights: run_as_admin(command) runs PowerShell elevated after user confirmation; Windows shows a UAC prompt that the user must approve. Use it only when the task really needs admin rights.\n- Third-party services: call find_service(query) and service_guide(name) to pick and guide the user through sign-up (open the page with browser_open), then add keys to .env. Dyllo cannot create service accounts for the user.\n- Quick public web link: publish_site(folder) serves a static folder through the built-in server/tunnel; list_sites, unpublish_site(id).\n- Sync global skills across machines with sync_skills(action: push|pull) using a private GitHub Gist.\n- Sounds: create_sound(path, kind, seconds) for sound effects, create_music(path, mood, seconds) for simple background music; edit_video(input, output, start, duration, scale_width, speed, mute, audio, subtitles) to trim, resize, change speed, add voiceover or burn .srt subtitles.\n- Git: use git_status and git_diff (read-only) to inspect the repository. git_branch lists or creates/switches branches, git_commit stages all changes and commits, git_create_pr pushes the current branch and opens a Pull Request with gh CLI. Mutating Git tools ALWAYS ask the user to confirm first; if they deny, do not try another way.\n");
+    p.push_str("\n- Desktop control on Windows (real mouse and keyboard of the user's computer): use pc_screenshot to see the screen, then pc_mouse_move / pc_mouse_click / pc_mouse_scroll / pc_mouse_drag / pc_type / pc_key. Call pc_screenshot again after actions to check the result. The user must confirm every pc_ action (except pc_screenshot); if they deny, stop and ask. Prefer keyboard shortcuts and accessibility-friendly order. Coordinates are in the primary screen pixels, 0..width-1 and 0..height-1. Do not use pc_ tools inside subagents.\n- Project templates: call list_templates, then create_project(template, name) to create a new project folder from a template (static, react-vite, tauri, python) inside the working directory.\n- Publish a static site (folder with index.html, no localhost URLs) to GitHub Pages with publish_github_pages. It needs GitHub CLI logged in and ALWAYS asks the user before pushing.\n- To share a live read-only page (dashboard, diagram, whiteboard, report) use share_page(title, html, expires_in, refresh_seconds) and send the returned link. Update it with update_share, revoke it with revoke_share, list them with list_shares. Export a page or HTML to PDF with export_pdf(path, share_id or html).\n- Windows apps without screenshots: use ui_windows to find a window, ui_tree to read its buttons and edit boxes (with indexes), then ui_click(index) / ui_set_text(index, text) / ui_activate(title). The user must confirm ui_click and ui_set_text; call ui_tree again after each action to check the result. Use ui_* before falling back to pixel coordinates pc_*.\n- Admin rights: run_as_admin(command) runs PowerShell elevated after user confirmation; Windows shows a UAC prompt that the user must approve. Use it only when the task really needs admin rights.\n- Third-party services: call find_service(query) and service_guide(name) to pick and guide the user through sign-up (open the page with browser_open), then add keys to .env. Dyllo cannot create service accounts for the user.\n- Quick public web link: publish_site(folder) serves a static folder through the built-in server/tunnel; list_sites, unpublish_site(id).\n- Sync global skills across machines with sync_skills(action: push|pull) using a private GitHub Gist.\n- Sounds: create_sound(path, kind, seconds) for sound effects, create_music(path, mood, seconds) for simple background music; edit_video(input, output, start, duration, scale_width, speed, mute, audio, subtitles) to trim, resize, change speed, add voiceover or burn .srt subtitles.\n- Git: use git_status and git_diff (read-only) to inspect the repository. git_branch lists or creates/switches branches, git_commit stages all changes and commits, git_create_pr pushes the current branch and opens a Pull Request with gh CLI. Mutating Git tools ALWAYS ask the user to confirm first; if they deny, do not try another way.\n- Project overview: call repo_index(detail=\"summary\") at the start of a large task to see structure, and detail=\"symbols\" to find functions/structs/classes before searching file by file.\n- Scheduled tasks: schedule_task creates a recurring background task (interval_minutes or daily_time HH:MM), list_scheduled_tasks shows them, cancel_scheduled_task deletes one. Only create scheduled tasks when the user asks for periodic/recurring work. When you think the user should review changes independently, you can call spawn_subagent(task, role=\"reviewer\") for a read-only security/architecture review.\n");
     if let Some((rel, text)) = project_instructions(root) {
         p.push_str(&format!("\n\nProject instructions from {rel} (follow these for this project):\n{text}\n"));
     }
@@ -5998,6 +6052,200 @@ fn worktree_discard(chat_id: String) -> Result<Value, String> {
 }
 
 #[tauri::command]
+fn get_scheduled_tasks() -> Vec<Value> {
+    let mut tasks = sched::load_tasks();
+    let mut dirty = false;
+    let now = sched::now_ms();
+    for t in tasks.iter_mut() {
+        if t.get("next_run_at").and_then(|v| v.as_u64()).unwrap_or(0) == 0 {
+            sched::sanitize_time_fields(t, now);
+            dirty = true;
+        }
+    }
+    if dirty {
+        let _ = sched::save_tasks(&tasks);
+    }
+    tasks
+}
+
+#[tauri::command]
+fn save_scheduled_tasks(mut tasks: Vec<Value>) -> Result<Vec<Value>, String> {
+    let now = sched::now_ms();
+    for t in tasks.iter_mut() {
+        if t.get("name").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+            t["name"] = json!("Tác vụ định kỳ");
+        }
+        if t.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim().is_empty() {
+            return Err("Tác vụ định kỳ cần có prompt (nội dung việc cần làm).".into());
+        }
+        if let Some(im) = t.get("interval_minutes").and_then(|v| v.as_u64()) {
+            t["interval_minutes"] = json!(im.clamp(1, 10080));
+        }
+        if let Some(dt) = t.get("daily_time").and_then(|v| v.as_str()).map(|s| s.trim().to_string()) {
+            if !dt.is_empty() && sched::parse_hhmm(&dt).is_none() {
+                return Err(format!("Giờ chạy '{dt}' không hợp lệ (định dạng HH:MM, ví dụ 08:30)."));
+            }
+            t["daily_time"] = json!(dt);
+        }
+        let mut next = t.clone();
+        if next.get("interval_minutes").is_none() || next.get("interval_minutes").and_then(|v| v.as_u64()).unwrap_or(0) == 0 {
+            next["interval_minutes"] = json!(60);
+        }
+        sched::sanitize_time_fields(&mut next, now);
+        *t = next;
+    }
+    sched::save_tasks(&tasks)?;
+    Ok(tasks)
+}
+
+#[tauri::command]
+fn delete_scheduled_task(id: String) -> Result<Vec<Value>, String> {
+    let id = id.trim();
+    if id.is_empty() {
+        return Err("Thiếu mã tác vụ.".into());
+    }
+    let mut tasks = sched::load_tasks();
+    tasks.retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(id));
+    sched::save_tasks(&tasks)?;
+    Ok(tasks)
+}
+
+#[tauri::command]
+fn run_scheduled_task_now(state: State<'_, AppState>, task_id: Option<String>) -> Result<Value, String> {
+    let tasks = sched::load_tasks();
+    let task = match task_id.as_deref().map(|s| s.trim()).filter(|s| !s.is_empty()) {
+        Some(id) => tasks
+            .into_iter()
+            .find(|t| t.get("id").and_then(|v| v.as_str()) == Some(id))
+            .ok_or_else(|| "Không tìm thấy tác vụ.".to_string())?,
+        None => tasks.into_iter().find(|t| t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(false))
+            .ok_or_else(|| "Chưa có tác vụ định kỳ nào bật.".to_string())?,
+    };
+    let (chat_id, root, cfg) = {
+        let cfg = load_config();
+        let root = current_root(&state);
+        let chat_id = format!("http://127.0.0.1:0/sched-{}", sched::new_task_id());
+        (chat_id, root, cfg)
+    };
+    if cfg.api_key.trim().is_empty() || cfg.model.trim().is_empty() {
+        return Err("Chưa cấu hình API Key / model. Mở Cài đặt trước.".into());
+    }
+    let st = AppState { inner: state.inner().inner.clone() };
+    let prompt = task.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+    let title = task.get("name").and_then(|v| v.as_str()).unwrap_or("Tác vụ định kỳ").to_string();
+    let chat_id2 = chat_id.clone();
+    thread::spawn(move || {
+        spawn_scheduled_run(st, chat_id2, root, cfg, title, prompt);
+    });
+    Ok(json!({"ok": true, "chat_id": chat_id}))
+}
+
+fn spawn_scheduled_run(state: AppState, chat_id: String, root: PathBuf, cfg: Config, title: String, prompt: String) {
+    let ctx = match state.start_run(&chat_id) {
+        Ok(c) => c,
+        Err(_) => return,
+    };
+    // Tao chat moi luu trong state de UI thay cuoc tro chuyen ket qua.
+    {
+        let mut list = state.inner.chats.lock().unwrap();
+        list.insert(
+            0,
+            json!({
+                "id": chat_id,
+                "title": title,
+                "root": root.to_string_lossy(),
+                "createdAt": now_millis(),
+                "updatedAt": now_millis(),
+                "exchanges": [],
+                "apiMessages": [],
+                "tokens": {"in": 0, "out": 0},
+                "changes": []
+            }),
+        );
+    }
+    persist_chats(&state);
+    crate::server::notify_chats_changed_public(Some(&chat_id));
+    emit_sched_event(&state, json!({"type": "scheduled_start", "id": chat_id, "title": title, "chat_id": chat_id}));
+    // Truyen Some(app) de UI desktop nhan su kien realtime (ket qua tao chat moi).
+    let app_for_run = SCHED_APP.get().cloned();
+    run_agent(app_for_run, state.clone(), cfg, root, Vec::new(), prompt, Vec::new(), true, ctx);
+    emit_sched_event(&state, json!({"type": "scheduled_done", "id": chat_id, "chat_id": chat_id}));
+}
+
+fn emit_sched_event(state: &AppState, payload: Value) {
+    let _ = state;
+    let mut v = payload.clone();
+    if v.get("chat_id").is_none() {
+        v["chat_id"] = json!(v.get("id").and_then(|x| x.as_str()).unwrap_or(""));
+    }
+    bus_broadcast(&v);
+    if let Some(app) = SCHED_APP.get() {
+        let _ = app.emit(EV, v.clone());
+    }
+}
+
+static SCHED_APP: OnceLock<AppHandle> = OnceLock::new();
+
+fn schedule_loop(app: AppHandle, state: AppState) {
+    let _ = SCHED_APP.set(app.clone());
+    let mut last_tick = sched::now_ms();
+    loop {
+        thread::sleep(Duration::from_secs(20));
+        let cfg = load_config();
+        if !cfg.enable_schedules {
+            continue;
+        }
+        if cfg.api_key.trim().is_empty() || cfg.model.trim().is_empty() {
+            continue;
+        }
+        let now = sched::now_ms();
+        let mut tasks = sched::load_tasks();
+        let mut dirty = false;
+        for t in tasks.iter_mut() {
+            let enabled = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+            if !enabled {
+                continue;
+            }
+            let next_run = t.get("next_run_at").and_then(|v| v.as_u64()).unwrap_or(0);
+            if next_run > 0 && now >= next_run && next_run <= now + 120_000 && last_tick <= next_run {
+                // Tranh ban trung neu app vua mo lai sau khi qua han rat lau.
+                if t.get("last_run_at").and_then(|v| v.as_u64()).unwrap_or(0) == 0
+                    || now.saturating_sub(t.get("last_run_at").and_then(|v| v.as_u64()).unwrap_or(0)) > 15_000
+                {
+                    let title = t.get("name").and_then(|v| v.as_str()).unwrap_or("Tác vụ định kỳ").to_string();
+                    let prompt = t.get("prompt").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                    let chat_id = format!("sched-{}", sched::new_task_id());
+                    let root = current_root(&state);
+                    let task_cfg = cfg.clone();
+                    let st = AppState { inner: state.inner.clone() };
+                    if !prompt.trim().is_empty() {
+                        let st2 = st.clone();
+                        thread::spawn(move || {
+                            spawn_scheduled_run(st2, chat_id, root, task_cfg, title, prompt);
+                        });
+                    }
+                    t["last_run_at"] = json!(now);
+                    t["next_run_at"] = json!(sched::compute_next_run(t, now));
+                    dirty = true;
+                    if let Some(app2) = SCHED_APP.get() {
+                        use tauri_plugin_notification::NotificationExt;
+                        let _ = app2.notification().builder().title("Dyllo Agent chạy tác vụ định kỳ").body(t.get("name").and_then(|v| v.as_str()).unwrap_or("Tác vụ định kỳ")).show();
+                    }
+                } else {
+                    t["next_run_at"] = json!(sched::compute_next_run(t, now));
+                    dirty = true;
+                }
+            }
+        }
+        if dirty {
+            let _ = sched::save_tasks(&tasks);
+            emit_sched_event(&state, json!({"type": "scheduled_updated"}));
+        }
+        last_tick = now;
+    }
+}
+
+#[tauri::command]
 fn git_repo_status(path: Option<String>) -> Value {
     let default_root = load_config().root;
     let p = path
@@ -6395,6 +6643,71 @@ fn execute_tool(app: Option<&AppHandle>, state: &AppState, root: &Path, name: &s
             let changes = current_run().map(|c| c.changes.lock().unwrap().clone()).unwrap_or_default();
             tool_review_changes(root, &changes)
         }
+        "repo_index" => repoindex::build_tool_result(root, args),
+        "schedule_task" => {
+            let name = args.get("name").and_then(|v| v.as_str()).unwrap_or("Tác vụ định kỳ").trim().to_string();
+            let prompt = args.get("prompt").and_then(|v| v.as_str()).unwrap_or("").trim().to_string();
+            if prompt.is_empty() {
+                "LỖI: thiếu prompt (việc cần làm mỗi lần chạy).".into()
+            } else {
+                let mut tasks = sched::load_tasks();
+                let mut t = json!({
+                    "id": sched::new_task_id(),
+                    "name": name,
+                    "prompt": prompt,
+                    "enabled": args.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true),
+                    "interval_minutes": args.get("interval_minutes").and_then(|v| v.as_u64()).unwrap_or(60).clamp(1, 10080),
+                    "daily_time": args.get("daily_time").and_then(|v| v.as_str()).unwrap_or("").trim().to_string(),
+                    "root": root.to_string_lossy(),
+                    "created_at": sched::now_ms()
+                });
+                if let Some(dt) = t.get("daily_time").and_then(|v| v.as_str()).map(|s| s.to_string()) {
+                    if !dt.is_empty() && sched::parse_hhmm(&dt).is_none() {
+                        return format!("LỖI: giờ chạy '{dt}' không hợp lệ (HH:MM).");
+                    }
+                }
+                sched::sanitize_time_fields(&mut t, sched::now_ms());
+                let id = t.get("id").and_then(|v| v.as_str()).unwrap_or("").to_string();
+                tasks.push(t);
+                if let Err(e) = sched::save_tasks(&tasks) {
+                    format!("LỖI: {e}")
+                } else {
+                    format!("Đã tạo lịch tác vụ định kỳ (id={id}). Xem/sửa/bật/tắt/xoá trong Cài đặt → TÁC VỤ ĐỊNH KỲ.")
+                }
+            }
+        }
+        "list_scheduled_tasks" => {
+            let tasks = sched::load_tasks();
+            if tasks.is_empty() {
+                "Chưa có tác vụ định kỳ nào.".to_string()
+            } else {
+                let mut out = format!("Có {} tác vụ định kỳ:\n", tasks.len());
+                for t in &tasks {
+                    let id = t.get("id").and_then(|v| v.as_str()).unwrap_or("");
+                    let name = t.get("name").and_then(|v| v.as_str()).unwrap_or("");
+                    let en = t.get("enabled").and_then(|v| v.as_bool()).unwrap_or(true);
+                    let dt = t.get("daily_time").and_then(|v| v.as_str()).unwrap_or("");
+                    let im = t.get("interval_minutes").and_then(|v| v.as_u64()).unwrap_or(60);
+                    let next = t.get("next_run_at").and_then(|v| v.as_u64()).unwrap_or(0);
+                    let schedule = if !dt.is_empty() { format!("mỗi ngày {dt}") } else { format!("mỗi {im} phút") };
+                    out.push_str(&format!("- {name} | id={id} | {schedule} | {} | lần kế tiếp timestamp_ms={next}\n", if en { "bật" } else { "tắt" }));
+                }
+                out
+            }
+        }
+        "cancel_scheduled_task" => {
+            let id = args.get("id").and_then(|v| v.as_str()).unwrap_or("").trim();
+            let mut tasks = sched::load_tasks();
+            let before = tasks.len();
+            tasks.retain(|t| t.get("id").and_then(|v| v.as_str()) != Some(id));
+            if tasks.len() == before {
+                format!("LỖI: không tìm thấy tác vụ id '{id}'.")
+            } else if let Err(e) = sched::save_tasks(&tasks) {
+                format!("LỖI: {e}")
+            } else {
+                format!("Đã xoá tác vụ định kỳ id={id}.")
+            }
+        }
         "run_command" => {
             let t = args.get("timeout_seconds").and_then(|v| v.as_i64()).unwrap_or(60);
             run_command(app, state, root, &s("command"), t.max(1) as u64, auto_approve)
@@ -6584,6 +6897,7 @@ fn normalize_subagent_role(role: &str) -> &'static str {
         "researcher" | "research" => "researcher",
         "tester" | "test" => "tester",
         "reader" | "read" => "reader",
+        "reviewer" | "review" => "reviewer",
         _ => "general",
     }
 }
@@ -6607,10 +6921,16 @@ fn filter_subagent_tools(role: &str, all: Value) -> Value {
         "list_dir", "read_file", "search_code", "find_files", "list_chats", "read_chat",
         "search_chats", "use_skill",
     ];
+    const REVIEWER: &[&str] = &[
+        "list_dir", "read_file", "search_code", "find_files", "review_changes", "run_checks",
+        "run_command", "repo_index", "git_status", "git_diff", "list_chats", "read_chat",
+        "search_chats", "use_skill",
+    ];
     let allow: Option<&[&str]> = match role {
         "researcher" => Some(RESEARCHER),
         "tester" => Some(TESTER),
         "reader" => Some(READER),
+        "reviewer" => Some(REVIEWER),
         _ => None,
     };
     let mut arr = all;
@@ -6671,6 +6991,7 @@ fn subagent_system_prompt(role: &str, root: &Path) -> String {
         "researcher" => "You are a Dyllo Agent research subagent (role: researcher). You do ONE focused research task using web_search, fetch_url and the browser tools. You cannot edit files or run shell commands. Report findings with source links. Do not ask the user questions.",
         "tester" => "You are a Dyllo Agent tester subagent (role: tester). You do ONE focused checking task: read files, run checks/commands and browser tools to verify behavior. You cannot edit project files. Report what you ran, the results and exact errors. Do not ask the user questions.",
         "reader" => "You are a Dyllo Agent reader subagent (role: reader). You do ONE focused reading task: read files and report a short summary with file paths. You cannot edit files, use the web or run shell commands. Do not ask the user questions.",
+        "reviewer" => "You are a Dyllo Agent reviewer subagent (role: reviewer). You do ONE independent review task. Read the code carefully (use review_changes/git_diff/repo_index/search_code/read_file), check for bugs, security issues, logic errors, race conditions, data loss risks, broken error handling and architecture/design flaws. You cannot edit files. You may run read-only checks/tests (run_checks/run_command) but never modify source code. Report findings as a concise numbered list: severity (CRITICAL/HIGH/MEDIUM/LOW), file:line, issue, why it matters and a concrete fix suggestion. If nothing serious is found, say so clearly. Do not ask the user questions.",
         _ => "You are a Dyllo Agent subagent (role: general). You do ONE focused task and return a short report to the main agent. Use tools when needed. Do not ask the user questions.\nIf you edit code: after editing, call review_changes to check your diff, then call run_checks (or the project's build/test command) and fix any error, then check again. Report what you checked.",
     };
     format!(
@@ -7209,6 +7530,7 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
     let mut check_failed = false;
     let mut verify_nudges: u32 = 0;
     const MAX_VERIFY_NUDGES: u32 = 3;
+    let mut self_review_done = false;
     'outer: for step in 0..MAX_STEPS {
         if ctx.stop.load(Ordering::SeqCst) {
             emit(app.as_ref(), json!({"type": "stopped"}));
@@ -7321,14 +7643,20 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
             let missing_check = edited_any && !check_attempted;
             let failed_check = edited_any && check_failed;
             let need_nudge = edited_any && (missing_review || missing_check || failed_check) && verify_nudges < MAX_VERIFY_NUDGES;
+            let need_self_review = edited_any && cfg.auto_self_review && !self_review_done && verify_nudges < MAX_VERIFY_NUDGES;
             if !content.trim().is_empty() {
-                if !need_nudge {
+                if !need_nudge && !need_self_review {
                     final_text = content.trim().to_string();
+                    emit(
+                        app.as_ref(),
+                        json!({"type": "assistant", "text": content.trim(), "final": true}),
+                    );
+                } else {
+                    emit(
+                        app.as_ref(),
+                        json!({"type": "assistant", "text": content.trim(), "final": false}),
+                    );
                 }
-                emit(
-                    app.as_ref(),
-                    json!({"type": "assistant", "text": content.trim(), "final": !need_nudge}),
-                );
             }
             if need_nudge {
                 verify_nudges += 1;
@@ -7347,6 +7675,20 @@ fn run_agent(app: Option<AppHandle>, state: AppState, cfg: Config, root: PathBuf
                 }
                 nmsg.push_str(" Chạy lại kiểm tra đến khi đạt. Không bỏ qua lỗi và không xóa hay làm yếu kiểm tra để cho qua. Nếu dự án không có cách kiểm tra, hãy nói rõ trong câu trả lời.");
                 messages.push(json!({"role": "user", "content": nmsg}));
+                continue 'outer;
+            }
+            if need_self_review {
+                verify_nudges += 1;
+                self_review_done = true;
+                let files: Vec<String> = ctx.changes.lock().unwrap().iter().map(|c| c.path.clone()).collect();
+                let review_task = format!(
+                    "Independently review the code changes made in this working directory during the current session.\nChanged files: {}\nRead the changed files and surrounding context (use review_changes / git_diff / repo_index / search_code / read_file). Check for bugs, logic errors, security issues, data loss/overwrite risks, race conditions, broken error handling, and architecture problems. Run read-only checks/tests if useful. Do NOT edit files. Return a concise priority-ordered report: severity (CRITICAL/HIGH/MEDIUM/LOW), file:line, issue, why it matters, concrete fix. If nothing serious is found, say so clearly.",
+                    if files.is_empty() { "(xem review_changes)".to_string() } else { files.join(", ") }
+                );
+                emit(app.as_ref(), json!({"type": "review_start", "files": files}));
+                let report = run_subagent(app.as_ref(), &state, &cfg, &root, &review_task, "reviewer", auto_approve);
+                emit(app.as_ref(), json!({"type": "review_end", "report": report.chars().take(6000).collect::<String>()}));
+                messages.push(json!({"role": "user", "content": format!("[Rà soát độc lập từ reviewer]\n{}\n\nHãy xử lý các vấn đề nghiêm trọng (nếu có) rồi báo lại ngắn gọn cho người dùng.", report.trim())}));
                 continue 'outer;
             }
             break 'outer;
@@ -7710,6 +8052,8 @@ fn get_settings(state: State<'_, AppState>) -> Value {
         "enable_context_trim": cfg.enable_context_trim,
         "context_trim_percent": cfg.context_trim_percent,
         "approve_file_changes": cfg.approve_file_changes,
+        "auto_self_review": cfg.auto_self_review,
+        "enable_schedules": cfg.enable_schedules,
     })
 }
 
@@ -7728,6 +8072,8 @@ fn save_settings(
     enable_context_trim: Option<bool>,
     context_trim_percent: Option<u32>,
     approve_file_changes: Option<bool>,
+    auto_self_review: Option<bool>,
+    enable_schedules: Option<bool>,
 ) -> Result<Value, String> {
     let mut cfg = load_config();
     cfg.base_url = if base_url.trim().is_empty() { DEFAULT_BASE_URL.to_string() } else { base_url.trim().trim_end_matches('/').to_string() };
@@ -7760,6 +8106,12 @@ fn save_settings(
     if let Some(v) = approve_file_changes {
         cfg.approve_file_changes = v;
     }
+    if let Some(v) = auto_self_review {
+        cfg.auto_self_review = v;
+    }
+    if let Some(v) = enable_schedules {
+        cfg.enable_schedules = v;
+    }
     let cur = current_root(&state);
     if !git::is_worktree_path(&cur) {
         cfg.root = cur.to_string_lossy().to_string();
@@ -7777,7 +8129,9 @@ fn save_settings(
         "max_request_body_bytes": cfg.max_request_body_bytes,
         "enable_context_trim": cfg.enable_context_trim,
         "context_trim_percent": cfg.context_trim_percent,
-        "approve_file_changes": cfg.approve_file_changes
+        "approve_file_changes": cfg.approve_file_changes,
+        "auto_self_review": cfg.auto_self_review,
+        "enable_schedules": cfg.enable_schedules
     }))
 }
 
@@ -8696,6 +9050,12 @@ pub fn run() {
                 eprintln!("Không tạo được biểu tượng khay: {e}");
             }
             server::start(handle.clone(), setup_state.clone());
+            // Chay vong lap tac vu dinh ky (kiem tra moi 20 giay).
+            {
+                let h = handle.clone();
+                let st = setup_state.clone();
+                std::thread::spawn(move || schedule_loop(h, st));
+            }
             // Chay cung Windows: an cua so, chi de bieu tuong o khay.
             if start_in_tray {
                 if let Some(w) = app.get_webview_window("main") {
@@ -8756,6 +9116,10 @@ pub fn run() {
             worktree_info,
             worktree_merge,
             worktree_discard,
+            get_scheduled_tasks,
+            save_scheduled_tasks,
+            delete_scheduled_task,
+            run_scheduled_task_now,
             git_repo_status,
             list_dir,
             read_text_file,

@@ -343,6 +343,10 @@ fn sse(stream: &mut TcpStream, _state: AppState) {
     }
 }
 
+pub(crate) fn notify_chats_changed_public(changed_chat: Option<&str>) {
+    notify_chats_changed(changed_chat);
+}
+
 fn notify_chats_changed(changed_chat: Option<&str>) {
     if let Some(app) = APP.get() {
         let _ = app.emit("chats_changed", json!({"from": "web", "chat_id": changed_chat}));
@@ -607,6 +611,12 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
         if let Some(v) = body.get("approve_file_changes").and_then(|v| v.as_bool()) {
             cfg.approve_file_changes = v;
         }
+        if let Some(v) = body.get("auto_self_review").and_then(|v| v.as_bool()) {
+            cfg.auto_self_review = v;
+        }
+        if let Some(v) = body.get("enable_schedules").and_then(|v| v.as_bool()) {
+            cfg.enable_schedules = v;
+        }
         if let Err(e) = save_config(&cfg) {
             respond_json(stream, 500, &json!({"error": e}));
             return;
@@ -620,7 +630,9 @@ fn route(stream: &mut TcpStream, req: Req, state: AppState) {
             "max_request_body_bytes": cfg.max_request_body_bytes,
             "enable_context_trim": cfg.enable_context_trim,
             "context_trim_percent": cfg.context_trim_percent,
-            "approve_file_changes": cfg.approve_file_changes
+            "approve_file_changes": cfg.approve_file_changes,
+            "auto_self_review": cfg.auto_self_review,
+            "enable_schedules": cfg.enable_schedules
         }));
         return;
     }
